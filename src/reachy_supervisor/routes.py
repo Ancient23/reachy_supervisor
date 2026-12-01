@@ -46,6 +46,12 @@ def mount_routes(app: FastAPI, supervisor: Supervisor) -> None:
         return Response(status_code=200)
 
     @app.get("/supervisor/sessions")
-    def _sessions() -> JSONResponse:
+    def _sessions(request: Request) -> JSONResponse:
+        # Session reports can hold private detail. When a token is set, other machines must send it.
+        token = supervisor.settings.hook_token
+        host = request.client.host if request.client else ""
+        local = host in {"127.0.0.1", "::1", "localhost"}
+        if token and not local and not hmac.compare_digest(request.headers.get(TOKEN_HEADER, ""), token):
+            return JSONResponse({"error": "token required"}, status_code=401)
         sessions = supervisor.store.sessions()
         return JSONResponse({"summary": supervisor.summary(), "sessions": [s.to_dict() for s in sessions]})

@@ -44,6 +44,29 @@ Reachy can only start a task in a project folder that Claude Code trusts. Run `c
 
 Sessions that Reachy starts use the `claude` command that you installed and signed in to. This app never reads your Claude credentials.
 
+## Other machines
+
+Reachy can watch Claude Code sessions on other machines on the same network.
+
+1. On the machine that runs this app, allow inbound TCP port 7860 from the local network. On Windows, in an administrator PowerShell:
+
+   ```
+   New-NetFirewallRule -DisplayName "Reachy Supervisor" -Direction Inbound -Protocol TCP -LocalPort 7860 -Action Allow -RemoteAddress LocalSubnet
+   ```
+
+2. Set `SUPERVISOR_HOOK_TOKEN` in the app's `.env` file to a long random text, then restart the app. Without it, any device on your network can send events and read session reports.
+3. On each other machine, download `hooks/install_hooks.py` and run it. It needs only Python.
+
+   ```
+   python install_hooks.py --host <address of the app's machine> --machine laptop --token <your token>
+   ```
+
+4. Start a new Claude Code session on that machine. Ask Reachy for the status.
+
+To undo it, run `python install_hooks.py --remove`. The script keeps a backup of `settings.json`.
+
+Reachy can watch sessions on other machines and report on them. It can start tasks, continue sessions and send notes only on its own machine.
+
 ## Telegram
 
 1. In Telegram, talk to `@BotFather` and create a bot. Put its token in `TELEGRAM_BOT_TOKEN`.
