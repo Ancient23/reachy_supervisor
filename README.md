@@ -24,6 +24,7 @@ It is built on the Reachy Mini conversation app from Pollen Robotics. It does no
 - **Start a task:** say "start a task in shop-api: add a refund endpoint". Reachy reads the task back and waits for you to agree. Say "make it so" to start with no readback.
 - **Details:** ask "what did shop-api do" and Reachy tells you the important facts from the session's last report.
 - **Follow-up:** tell Reachy to give a session a new instruction or a question. This works for sessions that Reachy started.
+- **Notes:** tell Reachy to send a note to a session that you run in a terminal. The session reads it as a message relayed by Reachy, not as text that you typed.
 - **Three modes:** one agent, a swarm (orchestrator, a maximum of five implementors, then a reviewer), or a plan-only run that writes waves and rows.
 - **Status language:** status lines use ASD-STE100 Simplified Technical English.
 

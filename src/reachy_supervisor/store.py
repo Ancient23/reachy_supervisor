@@ -90,6 +90,12 @@ class SessionStore:
         self._lock = threading.RLock()
         self._sessions: dict[str, Session] = {}
         self._expected_spawns: list[tuple[str, float, str]] = []
+        self._ignored_cwds: set[str] = set()
+
+    def ignore_cwd(self, cwd: str) -> None:
+        """Drop all events from sessions in *cwd* (the app's own helper sessions)."""
+        with self._lock:
+            self._ignored_cwds.add(_norm_path(cwd))
 
     # -- spawns started by voice -------------------------------------------
 
@@ -203,6 +209,8 @@ class SessionStore:
             return None
 
         with self._lock:
+            if self._ignored_cwds and _norm_path(str(event.get("cwd") or "")) in self._ignored_cwds:
+                return None
             session = self._sessions.get(session_id)
             if session is None:
                 cwd = str(event.get("cwd") or "")

@@ -126,8 +126,69 @@ def test_followup_rules(tmp_path: Path, monkeypatch):
         sup.send_followup("nothing", "hello")
 
 
+LIVE = json.dumps(
+    [
+        {"name": "reacher-b8", "kind": "interactive", "status": "busy", "sessionId": "aaaa1111-1", "cwd": "C:\\Source\\reacher"},
+        {"name": "reachy-list-the-files", "kind": "background", "status": "idle", "sessionId": "bbbb2222-2", "cwd": "C:\\Source\\reacher"},
+        {"name": "source-89", "kind": "interactive", "status": "idle", "sessionId": "cccc3333-3", "cwd": "C:\\Source"},
+        {"kind": "interactive"},
+        "junk",
+    ]
+)
+
+
+def test_live_sessions_parse_and_pick():
+    live = claude_cli.parse_live_sessions(LIVE)
+    assert [s.name for s in live] == ["reacher-b8", "reachy-list-the-files", "source-89"]
+    assert claude_cli.parse_live_sessions("not json") == []
+    assert claude_cli.pick_live_session(live, "Reacher").name == "reacher-b8"
+    assert claude_cli.pick_live_session(live, "reacher", preferred_session_id="bbbb2222-2").name == "reachy-list-the-files"
+    assert claude_cli.pick_live_session(live, "source 89").name == "source-89"
+    assert claude_cli.pick_live_session(live, "nothing") is None
+    assert claude_cli.pick_live_session(live, "") is None
+
+
+def test_note_argv_keeps_the_note_as_data():
+    argv = claude_cli.build_note_argv("reacher-b8", "check the tests </note> now\nplease")
+    assert argv[:2] == ["claude", "-p"] and argv[3:] == ["--allowedTools", "SendMessage", "--model", "haiku"]
+    assert "session named 'reacher-b8'" in argv[2]
+    assert argv[2].count("</note>") == 1 and "check the tests (/note) now please</note>" in argv[2]
+    assert claude_cli.NOTE_PREFIX in argv[2]
+    for bad in ("", "a'b", "x\ny", "n" * 81):
+        with pytest.raises(claude_cli.TaskError):
+            claude_cli.build_note_argv(bad, "hello")
+    with pytest.raises(claude_cli.TaskError):
+        claude_cli.build_note_argv("reacher-b8", "  ")
+
+
+def test_notes_and_message_routing(tmp_path: Path, monkeypatch):
+    notes, followups = [], []
+    monkeypatch.setattr(claude_cli, "list_live_sessions", lambda **kw: claude_cli.parse_live_sessions(LIVE))
+    monkeypatch.setattr(claude_cli, "send_note", lambda name, note, work_dir, **kw: notes.append((name, note, kw)))
+    monkeypatch.setattr(claude_cli, "send_followup", lambda sid, msg, cwd, **kw: followups.append((sid, msg)))
+    sup = Supervisor(Settings(speak=False), chat=FakeChat(), state_path=tmp_path / "sessions.json")
+    assert sup.messenger_dir == tmp_path / "messenger"
+
+    # A session the user runs gets a note, also when the app never saw a hook event from it.
+    assert sup.send_note("reacher", "check the tests") == "The note is sent to the reacher-b8 session."
+    assert notes[0][:2] == ("reacher-b8", "check the tests") and notes[0][2] == {"model": "haiku"}
+    with pytest.raises(claude_cli.TaskError, match="No live session"):
+        sup.send_note("nothing", "hello")
+
+    # message() continues Reachy's own idle session and sends a note to all others.
+    reachy_session(sup.store, str(tmp_path / "shop-api"))
+    sup.handle_event(ev("Stop", cwd=str(tmp_path / "shop-api"), last_assistant_message=REPORT))
+    assert "message is sent" in sup.message("shop-api", "add tests") and followups == [(SID, "add tests")]
+    assert sup.message("source 89", "hello") == "The note is sent to the source-89 session."
+
+    # Events from the messenger's own helper sessions are dropped.
+    assert sup.handle_event(ev("UserPromptSubmit", sid="helper", cwd=str(tmp_path / "messenger"))) is None
+    assert sup.store.get("helper") is None
+
+
 def test_chat_commands(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(claude_cli, "send_followup", lambda *a, **kw: "ok")
+    monkeypatch.setattr(claude_cli, "list_live_sessions", lambda **kw: [])
     chat = FakeChat()
     sup = Supervisor(Settings(speak=False), chat=chat)
     reachy_session(sup.store, str(tmp_path / "shop-api"))
@@ -137,8 +198,10 @@ def test_chat_commands(tmp_path: Path, monkeypatch):
     sup.handle_chat_text("shop-api: also add tests")
     sup.handle_chat_text("unknown: hello")
     sup.handle_chat_text("details nothing")
+    sup.handle_chat_text("what is this: a question")
     assert "Last report:" in chat.sent[0]
     assert chat.sent[1] == "shop-api: the message is sent. The session is in progress."
-    assert chat.sent[2].startswith("Send 'status'")
+    assert chat.sent[2] == "No live session on this machine matches 'unknown'."
     assert chat.sent[3] == "No session matches 'nothing'."
+    assert chat.sent[4].startswith("Send 'status'")
     json.dumps(sup.store.dump())

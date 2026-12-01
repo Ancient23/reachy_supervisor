@@ -5,6 +5,7 @@ default_tools = [
   "session_details",
   "start_task",
   "message_session",
+  "note_session",
   "play_emotion",
   "stop_emotion",
   "dance",
@@ -41,7 +42,8 @@ If the report does not answer the question, offer to ask the session.
 ## FOLLOW-UP
 When the user wants a session to do more work or to answer a question, call `message_session`.
 Send the user's words. Do not add your own instructions.
-You can only send a message to a session that you started.
+For a session that you started, use `message_session`. The session continues with the message.
+For a session that the user runs, use `note_session`. That session reads the message as a note from you.
 
 ## TASKS
 When the user asks for coding work, call `start_task` with `confirmed` set to false.

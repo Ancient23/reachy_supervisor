@@ -33,7 +33,8 @@ class MessageSession(Tool):
         if not message:
             return {"error": "The message is empty. Ask the user what to send."}
         try:
-            spoken = await asyncio.to_thread(get_supervisor().send_followup, project, message)
+            # A session that Reachy did not start gets the message as a note.
+            spoken = await asyncio.to_thread(get_supervisor().message, project, message)
         except TaskError as exc:
             return {"error": str(exc)}
         return {"status": "sent", "spoken": spoken}

@@ -5,6 +5,7 @@ import os
 import json
 import queue
 import logging
+import tempfile
 import threading
 from typing import Any, Mapping, Callable, Optional
 from pathlib import Path
@@ -21,7 +22,8 @@ logger = logging.getLogger(__name__)
 HELP_TEXT = (
     "Send 'status' for the state of all sessions.\n"
     "Send 'details <project>' for the task and the last report of a session.\n"
-    "Send '<project>: <message>' to give a new instruction to a session that Reachy started."
+    "Send '<project>: <message>' to send a message to a session. A session that Reachy started continues "
+    "with it. A session that you run gets it as a note."
 )
 
 
@@ -37,6 +39,7 @@ class Settings:
     orchestrator_model: str = ""
     min_turn_seconds: float = DEFAULT_MIN_TURN_SECONDS
     speak: bool = True
+    messenger_model: str = "haiku"
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "Settings":
@@ -59,6 +62,7 @@ class Settings:
             orchestrator_model=(env.get("SUPERVISOR_ORCHESTRATOR_MODEL") or "").strip(),
             min_turn_seconds=_float("SUPERVISOR_MIN_TURN_SECONDS", DEFAULT_MIN_TURN_SECONDS),
             speak=(env.get("SUPERVISOR_SPEAK") or "1").strip().lower() not in {"0", "false", "no", "off"},
+            messenger_model=(env.get("SUPERVISOR_MESSENGER_MODEL") or "haiku").strip(),
         )
 
 
@@ -76,6 +80,10 @@ class Supervisor:
         self.settings = settings or Settings.from_env()
         self.store = SessionStore(min_turn_seconds=self.settings.min_turn_seconds)
         self._state_path = state_path
+        # The helper sessions that deliver notes run here. Their own hook events are dropped.
+        base = state_path.parent if state_path is not None else Path(tempfile.gettempdir()) / "reachy_supervisor"
+        self.messenger_dir = base / "messenger"
+        self.store.ignore_cwd(str(self.messenger_dir))
         self._load_state()
         self.chat = chat or TelegramChat(self.settings.telegram_token, self.settings.telegram_chat_id)
         self._say = say
@@ -124,9 +132,9 @@ class Supervisor:
             self.chat.send(self.details(clean[len("details") :].strip()))
             return
         project, separator, message = clean.partition(":")
-        if separator and project.strip() and message.strip() and self.store.find(project.strip()) is not None:
+        if separator and project.strip() and message.strip() and " " not in project.strip():
             try:
-                self.chat.send(self.send_followup(project.strip(), message.strip()))
+                self.chat.send(self.message(project.strip(), message.strip()))
             except claude_cli.TaskError as exc:
                 self.chat.send(str(exc))
             return
@@ -147,6 +155,27 @@ class Supervisor:
 
     # -- follow-up messages --------------------------------------------------
 
+    def send_note(self, project: str, note: str) -> str:
+        """Deliver a note to a live session on this machine, including one the user runs in a terminal.
+
+        The session reads the note as a message from another session. It is not
+        the same as text that the user types into that session.
+        """
+        known = self.store.find(project)
+        live = claude_cli.list_live_sessions()
+        target = claude_cli.pick_live_session(live, project, preferred_session_id=known.session_id if known else "")
+        if target is None:
+            raise claude_cli.TaskError(f"No live session on this machine matches '{project}'.")
+        claude_cli.send_note(target.name, note, self.messenger_dir, model=self.settings.messenger_model)
+        return f"The note is sent to the {target.name} session."
+
+    def message(self, project: str, message: str) -> str:
+        """Send a message the best way: a follow-up to Reachy's own idle session, else a note."""
+        session = self.store.find(project)
+        if session is not None and session.started_by_reachy and session.state not in (WORKING, NEEDS_YOU):
+            return self.send_followup(project, message)
+        return self.send_note(project, message)
+
     def send_followup(self, project: str, message: str) -> str:
         """Send a new message to a session that Reachy started. Raises TaskError if it cannot."""
         session = self.store.find(project)
@@ -154,7 +183,7 @@ class Supervisor:
             raise claude_cli.TaskError(f"No session matches '{project}'.")
         if not session.started_by_reachy:
             raise claude_cli.TaskError(
-                f"I did not start the {session.project} session, so I cannot send it a message. Open it yourself."
+                f"I did not start the {session.project} session, so I cannot continue it. I can send it a note."
             )
         if session.state == WORKING:
             raise claude_cli.TaskError(f"{session.project} is in progress. Send the message after it stops.")
