@@ -59,8 +59,9 @@ class ReachySupervisorApp(ReachyMiniConversationApp):  # type: ignore[misc]
 
     def run(self, reachy_mini: ReachyMini, stop_event: threading.Event) -> None:
         """Start the supervisor, then run the conversation app."""
-        load_instance_env(resolve_instance_path(self._get_instance_path().parent))
-        supervisor = Supervisor(Settings.from_env())
+        instance_dir = resolve_instance_path(self._get_instance_path().parent)
+        load_instance_env(instance_dir)
+        supervisor = Supervisor(Settings.from_env(), state_path=instance_dir / "sessions.json")
         set_supervisor(supervisor)
         if self.settings_app is not None:
             mount_routes(self.settings_app, supervisor)

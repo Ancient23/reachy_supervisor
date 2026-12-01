@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import os
+import json
 import queue
 import logging
 import threading
@@ -10,14 +11,18 @@ from pathlib import Path
 from dataclasses import dataclass
 
 from . import speaker, claude_cli
-from .store import DEFAULT_MIN_TURN_SECONDS, Announcement, SessionStore
-from .status import summary_line, announcement_line
+from .store import WORKING, NEEDS_YOU, DEFAULT_MIN_TURN_SECONDS, Announcement, SessionStore
+from .status import chat_line, details_text, summary_line, announcement_line
 from .telegram import TelegramChat
 
 
 logger = logging.getLogger(__name__)
 
-HELP_TEXT = "Send 'status' for the state of all sessions. To answer a session, open it with 'claude attach'."
+HELP_TEXT = (
+    "Send 'status' for the state of all sessions.\n"
+    "Send 'details <project>' for the task and the last report of a session.\n"
+    "Send '<project>: <message>' to give a new instruction to a session that Reachy started."
+)
 
 
 @dataclass
@@ -66,35 +71,99 @@ class Supervisor:
         *,
         say: Callable[[str], bool] = speaker.say,
         chat: Optional[TelegramChat] = None,
+        state_path: Optional[Path] = None,
     ) -> None:
         self.settings = settings or Settings.from_env()
         self.store = SessionStore(min_turn_seconds=self.settings.min_turn_seconds)
+        self._state_path = state_path
+        self._load_state()
         self.chat = chat or TelegramChat(self.settings.telegram_token, self.settings.telegram_chat_id)
         self._say = say
         self._outbox: "queue.Queue[Optional[Announcement]]" = queue.Queue()
         self._worker: Optional[threading.Thread] = None
+
+    # -- saved state ---------------------------------------------------------
+
+    def _load_state(self) -> None:
+        if self._state_path is None or not self._state_path.is_file():
+            return
+        try:
+            self.store.load(json.loads(self._state_path.read_text(encoding="utf-8")))
+        except (OSError, ValueError) as exc:
+            logger.warning("Could not read saved sessions: %s", type(exc).__name__)
+
+    def save_state(self) -> None:
+        """Write the sessions to the state file, so a restart keeps the reports."""
+        if self._state_path is None:
+            return
+        try:
+            temporary = self._state_path.with_suffix(".tmp")
+            temporary.write_text(json.dumps(self.store.dump()), encoding="utf-8")
+            temporary.replace(self._state_path)
+        except OSError as exc:
+            logger.warning("Could not save sessions: %s", type(exc).__name__)
 
     # -- events in -----------------------------------------------------------
 
     def handle_event(self, event: Mapping[str, Any], machine: str = "local") -> Optional[Announcement]:
         """Apply one hook event. Queue an announcement if the user must hear it."""
         announcement = self.store.apply_event(event, machine=machine)
+        self.save_state()
         if announcement is not None:
             self._outbox.put(announcement)
         return announcement
 
     def handle_chat_text(self, text: str) -> None:
         """Answer one chat message from the user."""
-        if text.strip().lower().lstrip("/") in {"status", "s"}:
+        clean = text.strip().lstrip("/")
+        lowered = clean.lower()
+        if lowered in {"status", "s"}:
             self.chat.send(self.summary())
-        else:
-            self.chat.send(HELP_TEXT)
+            return
+        if lowered == "details" or lowered.startswith("details "):
+            self.chat.send(self.details(clean[len("details") :].strip()))
+            return
+        project, separator, message = clean.partition(":")
+        if separator and project.strip() and message.strip() and self.store.find(project.strip()) is not None:
+            try:
+                self.chat.send(self.send_followup(project.strip(), message.strip()))
+            except claude_cli.TaskError as exc:
+                self.chat.send(str(exc))
+            return
+        self.chat.send(HELP_TEXT)
 
     # -- reads ---------------------------------------------------------------
 
     def summary(self) -> str:
         """Return the status of all sessions in one or two sentences."""
         return summary_line(self.store.sessions())
+
+    def details(self, project: str = "") -> str:
+        """Return the task and the last report of one session."""
+        session = self.store.find(project)
+        if session is None:
+            return f"No session matches '{project}'." if project else "No sessions are known."
+        return details_text(session)
+
+    # -- follow-up messages --------------------------------------------------
+
+    def send_followup(self, project: str, message: str) -> str:
+        """Send a new message to a session that Reachy started. Raises TaskError if it cannot."""
+        session = self.store.find(project)
+        if session is None:
+            raise claude_cli.TaskError(f"No session matches '{project}'.")
+        if not session.started_by_reachy:
+            raise claude_cli.TaskError(
+                f"I did not start the {session.project} session, so I cannot send it a message. Open it yourself."
+            )
+        if session.state == WORKING:
+            raise claude_cli.TaskError(f"{session.project} is in progress. Send the message after it stops.")
+        if session.state == NEEDS_YOU:
+            raise claude_cli.TaskError(f"{session.project} waits for a permission. Open the session to answer it.")
+        claude_cli.send_followup(session.session_id, message, Path(session.cwd))
+        self.store.mark_working(session.session_id, task=message)
+        self.save_state()
+        return f"{session.project}: the message is sent. The session is in progress."
 
     # -- tasks ---------------------------------------------------------------
 
@@ -109,17 +178,17 @@ class Supervisor:
             model=self.settings.orchestrator_model or None,
         )
         claude_cli.build_argv(request)  # validate before the spawn is expected
-        self.store.expect_spawn(str(project_dir))
+        self.store.expect_spawn(str(project_dir), task=task)
         return claude_cli.start_task(request)
 
     # -- delivery ------------------------------------------------------------
 
     def deliver(self, announcement: Announcement) -> str:
-        """Speak one announcement and send it to chat. Return the line."""
+        """Speak one announcement and send it to chat. Return the spoken line."""
         line = announcement_line(announcement)
         if self.settings.speak:
             self._say(line)
-        self.chat.send(line)
+        self.chat.send(chat_line(announcement))
         return line
 
     def start(self, stop_event: threading.Event) -> None:

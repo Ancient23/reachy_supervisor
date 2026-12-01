@@ -94,16 +94,66 @@ def build_argv(request: TaskRequest, *, claude_bin: str = "claude", prompts_dir:
     return argv
 
 
+def _check_session_id(session_id: str) -> str:
+    if re.fullmatch(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4,12}){0,4}", session_id or "") is None:
+        raise TaskError("The session id is not valid.")
+    return session_id
+
+
+def build_stop_argv(session_id: str, *, claude_bin: str = "claude") -> list[str]:
+    """Return the command line that stops a background session (its conversation is kept)."""
+    return [claude_bin, "stop", _check_session_id(session_id).split("-", 1)[0]]
+
+
+def build_followup_argv(session_id: str, message: str, *, claude_bin: str = "claude") -> list[str]:
+    """Return the command line that continues a session in the background with a new message.
+
+    Verified on Claude Code 2.1.333: the session must be stopped first, and the
+    command must carry no other flags. A live session, or any extra flag, makes
+    Claude Code start a copy with a new session id instead.
+    """
+    text = (message or "").strip()
+    if not text:
+        raise TaskError("The message is empty.")
+    return [claude_bin, "--bg", "--resume", _check_session_id(session_id), text]
+
+
+def send_followup(session_id: str, message: str, cwd: Path, *, claude_bin: str = "claude") -> str:
+    """Stop a session, then continue it with a new message. Return the first line the CLI prints."""
+    resolved = shutil.which(claude_bin)
+    if resolved is None:
+        raise TaskError("The claude command is not installed on this machine.")
+    if not cwd.is_dir():
+        raise TaskError("The project folder of that session is not on this machine.")
+    argv = build_followup_argv(session_id, message, claude_bin=resolved)
+    try:
+        # A session that already exited makes `stop` fail. That is fine.
+        subprocess.run(
+            build_stop_argv(session_id, claude_bin=resolved),
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            timeout=60.0,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return _run(argv, cwd)
+
+
 def start_task(request: TaskRequest, *, claude_bin: str = "claude") -> str:
     """Start the session and return the first line the CLI prints."""
     resolved = shutil.which(claude_bin)
     if resolved is None:
         raise TaskError("The claude command is not installed on this machine.")
-    argv: Sequence[str] = build_argv(request, claude_bin=resolved)
+    return _run(build_argv(request, claude_bin=resolved), request.project_dir)
+
+
+def _run(argv: Sequence[str], cwd: Path) -> str:
     try:
         done = subprocess.run(
             argv,
-            cwd=str(request.project_dir),
+            cwd=str(cwd),
             capture_output=True,
             text=True,
             timeout=SPAWN_TIMEOUT_SECONDS,

@@ -27,8 +27,10 @@ _NEEDS_YOU_TYPES = {"permission_prompt", "elicitation_dialog", "agent_needs_inpu
 _QUIET_TYPES = {"idle_prompt", "auth_success", "agent_completed"}
 
 DEFAULT_MIN_TURN_SECONDS = 120.0
-DEFAULT_FORGET_ENDED_SECONDS = 600.0
+DEFAULT_FORGET_ENDED_SECONDS = 12 * 3600.0
 SPAWN_MATCH_SECONDS = 90.0
+MAX_TASK_CHARS = 400
+MAX_MESSAGE_CHARS = 4000
 
 
 @dataclass
@@ -44,6 +46,9 @@ class Session:
     started_by_reachy: bool = False
     turn_started_at: Optional[float] = None
     updated_at: float = 0.0
+    task: str = ""
+    last_message: str = ""
+    turns: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-ready copy."""
@@ -84,24 +89,74 @@ class SessionStore:
         self.forget_ended_seconds = forget_ended_seconds
         self._lock = threading.RLock()
         self._sessions: dict[str, Session] = {}
-        self._expected_spawns: list[tuple[str, float]] = []
+        self._expected_spawns: list[tuple[str, float, str]] = []
 
     # -- spawns started by voice -------------------------------------------
 
-    def expect_spawn(self, cwd: str, now: Optional[float] = None) -> None:
+    def expect_spawn(self, cwd: str, now: Optional[float] = None, task: str = "") -> None:
         """Remember that Reachy started a session in *cwd* a moment ago."""
         now = time.time() if now is None else now
         with self._lock:
-            self._expected_spawns.append((_norm_path(cwd), now))
+            self._expected_spawns.append((_norm_path(cwd), now, task.strip()[:MAX_TASK_CHARS]))
 
-    def _claim_spawn(self, cwd: str, now: float) -> bool:
+    def _claim_spawn(self, cwd: str, now: float) -> Optional[str]:
+        """Return the task text if Reachy started a session in *cwd*, else None."""
         target = _norm_path(cwd)
-        self._expected_spawns = [(c, t) for c, t in self._expected_spawns if now - t <= SPAWN_MATCH_SECONDS]
-        for index, (candidate, _) in enumerate(self._expected_spawns):
+        self._expected_spawns = [s for s in self._expected_spawns if now - s[1] <= SPAWN_MATCH_SECONDS]
+        for index, (candidate, _, task) in enumerate(self._expected_spawns):
             if candidate == target:
                 del self._expected_spawns[index]
-                return True
-        return False
+                return task
+        return None
+
+    def dump(self) -> list[dict[str, Any]]:
+        """Return all sessions as JSON-ready dicts, to save them to a file."""
+        with self._lock:
+            return [asdict(s) for s in self._sessions.values()]
+
+    def load(self, items: Any) -> int:
+        """Restore sessions saved by :meth:`dump`. Bad items are skipped. Return the count."""
+        known = set(Session.__dataclass_fields__)
+        count = 0
+        with self._lock:
+            for item in items if isinstance(items, list) else []:
+                if not isinstance(item, dict) or not item.get("session_id"):
+                    continue
+                try:
+                    session = Session(**{k: v for k, v in item.items() if k in known})
+                except TypeError:
+                    continue
+                # Work that was in progress when the app stopped has an unknown state now.
+                if session.state == WORKING:
+                    session.state = IDLE
+                    session.turn_started_at = None
+                self._sessions[session.session_id] = session
+                count += 1
+        return count
+
+    def mark_working(self, session_id: str, task: str = "", now: Optional[float] = None) -> None:
+        """Record that Reachy sent a follow-up message to a session."""
+        now = time.time() if now is None else now
+        with self._lock:
+            session = self._sessions.get(session_id)
+            if session is None:
+                return
+            session.state = WORKING
+            session.detail = ""
+            session.turn_started_at = now
+            session.updated_at = now
+            if task.strip():
+                session.task = task.strip()[:MAX_TASK_CHARS]
+
+    def find(self, project: str = "", now: Optional[float] = None) -> Optional[Session]:
+        """Return the best session for a spoken project name, or the most recent one."""
+        wanted = re.sub(r"[^a-z0-9]", "", (project or "").lower())
+        candidates = self.sessions(now)
+        if wanted:
+            candidates = [s for s in candidates if wanted in re.sub(r"[^a-z0-9]", "", s.project.lower())]
+        if not candidates:
+            return None
+        return max(candidates, key=lambda s: (s.state != ENDED, s.updated_at))
 
     # -- reads ---------------------------------------------------------------
 
@@ -152,7 +207,12 @@ class SessionStore:
             if session is None:
                 cwd = str(event.get("cwd") or "")
                 session = Session(session_id=session_id, machine=machine, cwd=cwd, project=project_name(cwd))
-                session.started_by_reachy = self._claim_spawn(cwd, now)
+                claimed = self._claim_spawn(cwd, now)
+                if claimed is not None:
+                    session.started_by_reachy = True
+                    session.task = claimed
+                    session.state = WORKING
+                    session.turn_started_at = now
                 self._sessions[session_id] = session
             elif event.get("cwd") and not session.cwd:
                 session.cwd = str(event["cwd"])
@@ -168,12 +228,21 @@ class SessionStore:
                 session.state = WORKING
                 session.detail = ""
                 session.turn_started_at = now
+                session.turns += 1
+                prompt = " ".join(str(event.get("prompt") or "").split())
+                # The first prompt of a session that Reachy started is our template, so keep the spoken task.
+                keep_spoken_task = session.started_by_reachy and session.turns == 1 and bool(session.task)
+                if prompt and not keep_spoken_task:
+                    session.task = prompt[:MAX_TASK_CHARS]
                 return None
 
             if name == "Notification":
                 return self._on_notification(session, event)
 
             if name == "Stop":
+                message = str(event.get("last_assistant_message") or "").strip()
+                if message:
+                    session.last_message = message[:MAX_MESSAGE_CHARS]
                 return self._on_stop(session, now)
 
             if name == "SessionEnd":
@@ -207,5 +276,7 @@ class SessionStore:
         session.detail = ""
         session.turn_started_at = None
         if was_working and (long_turn or session.started_by_reachy):
-            return Announcement(KIND_COMPLETE, session.session_id, session.project, session.machine)
+            return Announcement(
+                KIND_COMPLETE, session.session_id, session.project, session.machine, session.last_message
+            )
         return None

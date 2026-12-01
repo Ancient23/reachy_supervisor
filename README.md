@@ -22,6 +22,8 @@ It is built on the Reachy Mini conversation app from Pollen Robotics. It does no
 - **Status by voice:** ask "what is going on" and Reachy gives the state of all sessions.
 - **Alerts:** when a session waits for a permission or an answer, Reachy says so and sends a chat message.
 - **Start a task:** say "start a task in shop-api: add a refund endpoint". Reachy reads the task back and waits for you to agree. Say "make it so" to start with no readback.
+- **Details:** ask "what did shop-api do" and Reachy tells you the important facts from the session's last report.
+- **Follow-up:** tell Reachy to give a session a new instruction or a question. This works for sessions that Reachy started.
 - **Three modes:** one agent, a swarm (orchestrator, a maximum of five implementors, then a reviewer), or a plan-only run that writes waves and rows.
 - **Status language:** status lines use ASD-STE100 Simplified Technical English.
 
@@ -37,6 +39,8 @@ It is built on the Reachy Mini conversation app from Pollen Robotics. It does no
 3. On each machine that runs Claude Code, merge `hooks/claude-settings-hooks.json` into `~/.claude/settings.json`. On another machine, replace `127.0.0.1` with the address of the machine that runs this app.
 4. Start "Reachy Supervisor" in Reachy Mini Control.
 
+Reachy can only start a task in a project folder that Claude Code trusts. Run `claude` in the folder once and accept the trust prompt.
+
 Sessions that Reachy starts use the `claude` command that you installed and signed in to. This app never reads your Claude credentials.
 
 ## Telegram
@@ -44,6 +48,8 @@ Sessions that Reachy starts use the `claude` command that you installed and sign
 1. In Telegram, talk to `@BotFather` and create a bot. Put its token in `TELEGRAM_BOT_TOKEN`.
 2. Send your bot one message. Put your chat id in `TELEGRAM_CHAT_ID`.
 3. Send `status` to the bot at any time to get the state of all sessions.
+4. Send `details <project>` for the task and the last report of a session.
+5. Send `<project>: <message>` to give a new instruction to a session that Reachy started.
 
 ## Development
 
