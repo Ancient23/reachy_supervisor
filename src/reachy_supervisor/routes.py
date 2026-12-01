@@ -5,13 +5,32 @@ import hmac
 import logging
 from typing import Any
 
-from fastapi import FastAPI, Request, Response
-from fastapi.responses import JSONResponse
+import socket
+from pathlib import Path
+
+from fastapi import Body, FastAPI, Request, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 
 from .runtime import Supervisor
+from .claude_cli import TaskError
 
 
 logger = logging.getLogger(__name__)
+
+DASHBOARD_DIR = Path(__file__).parent / "dashboard"
+
+
+def lan_address() -> str:
+    """Return this machine's address on the local network, for the install command."""
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(("10.255.255.255", 1))  # no packet is sent
+        return str(probe.getsockname()[0])
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        probe.close()
 
 HOOK_PATH = "/supervisor/hooks"
 MACHINE_HEADER = "x-supervisor-machine"
@@ -29,6 +48,72 @@ def mount_routes(app: FastAPI, supervisor: Supervisor) -> None:
     def _has_token(request: Request) -> bool:
         token = supervisor.settings.hook_token
         return bool(token) and hmac.compare_digest(request.headers.get(TOKEN_HEADER, ""), token)
+
+    def _allowed(request: Request) -> bool:
+        """This machine is always allowed. Other machines need the token, and one must be set."""
+        return _is_local(request) or _has_token(request)
+
+    def _denied() -> JSONResponse:
+        return JSONResponse({"error": "Enter the token on the Settings page to use the dashboard from another device."}, status_code=401)
+
+    # -- dashboard pages ------------------------------------------------------
+
+    @app.get("/supervisor")
+    def _dashboard_redirect() -> RedirectResponse:
+        return RedirectResponse("/supervisor/")
+
+    @app.get("/supervisor/")
+    def _dashboard() -> FileResponse:
+        return FileResponse(DASHBOARD_DIR / "index.html", headers={"Cache-Control": "no-store"})
+
+    app.mount("/supervisor/assets", StaticFiles(directory=str(DASHBOARD_DIR / "assets")), name="supervisor-assets")
+
+    # -- dashboard data -------------------------------------------------------
+
+    @app.get("/supervisor/api/state")
+    def _api_state(request: Request) -> JSONResponse:
+        if not _allowed(request):
+            return _denied()
+        return JSONResponse(supervisor.state_payload())
+
+    @app.get("/supervisor/api/setup")
+    def _api_setup(request: Request) -> JSONResponse:
+        # The token itself is shown only to a browser on this machine.
+        if not _allowed(request):
+            return _denied()
+        return JSONResponse(
+            {
+                "host": lan_address(),
+                "port": request.url.port or 7860,
+                "token": supervisor.settings.hook_token if _is_local(request) else "",
+                "token_set": bool(supervisor.settings.hook_token),
+            }
+        )
+
+    @app.post("/supervisor/api/task")
+    def _api_task(request: Request, body: dict[str, Any] = Body(...)) -> JSONResponse:
+        if not _allowed(request):
+            return _denied()
+        try:
+            supervisor.start_task(
+                str(body.get("task") or ""), str(body.get("project") or ""), str(body.get("mode") or "single")
+            )
+        except TaskError as exc:
+            return JSONResponse({"ok": False, "message": str(exc)})
+        return JSONResponse({"ok": True, "message": "The task is in progress."})
+
+    @app.post("/supervisor/api/message")
+    def _api_message(request: Request, body: dict[str, Any] = Body(...)) -> JSONResponse:
+        if not _allowed(request):
+            return _denied()
+        how = str(body.get("how") or "auto")
+        if how not in {"auto", "continue", "note"}:
+            how = "auto"
+        try:
+            message = supervisor.message_session(str(body.get("session_id") or ""), str(body.get("message") or ""), how)
+        except TaskError as exc:
+            return JSONResponse({"ok": False, "message": str(exc)})
+        return JSONResponse({"ok": True, "message": message})
 
     @app.post("/supervisor/relay/poll")
     async def _relay_poll(request: Request) -> JSONResponse:
@@ -67,8 +152,8 @@ def mount_routes(app: FastAPI, supervisor: Supervisor) -> None:
         except Exception:
             return Response(status_code=200)
         if isinstance(event, dict):
-            host = request.client.host if request.client else "local"
-            machine = (request.headers.get(MACHINE_HEADER) or host or "local").strip()[:60]
+            host = supervisor.local_machine if _is_local(request) else (request.client.host if request.client else "")
+            machine = (request.headers.get(MACHINE_HEADER) or host or "unknown").strip()[:60]
             try:
                 supervisor.handle_event(event, machine=machine)
             except Exception:

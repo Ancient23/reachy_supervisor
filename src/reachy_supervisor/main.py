@@ -57,6 +57,9 @@ def load_instance_env(instance_dir: Path) -> None:
 class ReachySupervisorApp(ReachyMiniConversationApp):  # type: ignore[misc]
     """Reachy Mini Apps entry point."""
 
+    # Reachy Mini Control opens this page for the app. The conversation app's own page stays at "/".
+    custom_app_url = "http://0.0.0.0:7860/supervisor/"
+
     def run(self, reachy_mini: ReachyMini, stop_event: threading.Event) -> None:
         """Start the supervisor, then run the conversation app."""
         instance_dir = resolve_instance_path(self._get_instance_path().parent)

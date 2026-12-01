@@ -4,10 +4,13 @@ from __future__ import annotations
 import os
 import re
 import json
+import time
 import queue
+import socket
 import logging
 import tempfile
 import threading
+import collections
 from typing import Any, Mapping, Callable, Optional
 from pathlib import Path
 from dataclasses import dataclass
@@ -20,6 +23,9 @@ from .relay_hub import RelayHub
 
 
 logger = logging.getLogger(__name__)
+
+MAX_FEED = 60
+LOCAL_NAMES = {"local", "127.0.0.1", "::1", "localhost"}
 
 
 def _fold(text: str) -> str:
@@ -92,6 +98,8 @@ class Supervisor:
         self.store.ignore_cwd(str(self.messenger_dir))
         self.relays = RelayHub()
         self.relay_timeout = 45.0
+        self.local_machine = socket.gethostname() or "this-machine"
+        self._feed: "collections.deque[dict[str, Any]]" = collections.deque(maxlen=MAX_FEED)
         self._load_state()
         self.chat = chat or TelegramChat(self.settings.telegram_token, self.settings.telegram_chat_id)
         self._say = say
@@ -104,9 +112,19 @@ class Supervisor:
         if self._state_path is None or not self._state_path.is_file():
             return
         try:
-            self.store.load(json.loads(self._state_path.read_text(encoding="utf-8")))
+            saved = json.loads(self._state_path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
             logger.warning("Could not read saved sessions: %s", type(exc).__name__)
+            return
+        if isinstance(saved, list):  # the first file format held only the sessions
+            saved = {"sessions": saved}
+        if not isinstance(saved, dict):
+            return
+        self.store.load(saved.get("sessions"))
+        self.store.load_machines(saved.get("machines"))
+        for item in saved.get("feed") or []:
+            if isinstance(item, dict) and isinstance(item.get("text"), str):
+                self._feed.append({"t": float(item.get("t") or 0), "text": item["text"], "kind": str(item.get("kind") or "")})
 
     def save_state(self) -> None:
         """Write the sessions to the state file, so a restart keeps the reports."""
@@ -114,10 +132,70 @@ class Supervisor:
             return
         try:
             temporary = self._state_path.with_suffix(".tmp")
-            temporary.write_text(json.dumps(self.store.dump()), encoding="utf-8")
+            payload = {"sessions": self.store.dump(), "machines": self.store.machines(), "feed": list(self._feed)}
+            temporary.write_text(json.dumps(payload), encoding="utf-8")
             temporary.replace(self._state_path)
         except OSError as exc:
             logger.warning("Could not save sessions: %s", type(exc).__name__)
+
+    # -- dashboard data -------------------------------------------------------
+
+    def add_feed(self, text: str, kind: str = "") -> None:
+        """Add one line to the status feed that the dashboard shows."""
+        self._feed.append({"t": time.time(), "text": text, "kind": kind})
+
+    def machine_label(self, machine: str) -> str:
+        """Return the display name of a machine. Hooks from this machine arrive from a loopback address."""
+        return self.local_machine if machine in LOCAL_NAMES or machine == self.local_machine else machine
+
+    def state_payload(self) -> dict[str, Any]:
+        """Return everything the dashboard shows, as JSON-ready data."""
+        now = time.time()
+        sessions = []
+        for session in self.store.sessions():
+            data = session.to_dict()
+            data["machine"] = self.machine_label(session.machine)
+            data["is_local"] = data["machine"] == self.local_machine
+            sessions.append(data)
+        seen: dict[str, float] = {}
+        for name, at in self.store.machines().items():
+            label = self.machine_label(name)
+            seen[label] = max(seen.get(label, 0.0), at)
+        relays = set(self.relays.machines())
+        machines = []
+        for name in sorted({self.local_machine, *seen, *relays}, key=lambda n: (n != self.local_machine, n.lower())):
+            local = name == self.local_machine
+            machines.append(
+                {
+                    "name": name,
+                    "is_local": local,
+                    "last_event_at": seen.get(name),
+                    "relay": name in relays,
+                    "can": (
+                        ["watch", "start tasks", "continue sessions", "send notes"]
+                        if local
+                        else ["watch", "send notes"] if name in relays else ["watch"]
+                    ),
+                }
+            )
+        return {
+            "now": now,
+            "summary": summary_line(self.store.sessions()),
+            "sessions": sessions,
+            "machines": machines,
+            "feed": list(self._feed)[::-1],
+            "projects": claude_cli.list_projects(self.settings.projects_root),
+            "settings": {
+                "speak": self.settings.speak,
+                "telegram": self.chat.enabled,
+                "min_turn_seconds": self.settings.min_turn_seconds,
+                "projects_root": str(self.settings.projects_root),
+                "permission_mode": self.settings.permission_mode,
+                "orchestrator_model": self.settings.orchestrator_model or "your default",
+                "messenger_model": self.settings.messenger_model,
+                "token_set": bool(self.settings.hook_token),
+            },
+        }
 
     # -- events in -----------------------------------------------------------
 
@@ -163,15 +241,22 @@ class Supervisor:
 
     # -- follow-up messages --------------------------------------------------
 
-    def send_note(self, project: str, note: str, machine: str = "") -> str:
+    def send_note(self, project: str, note: str, machine: str = "", session_id: str = "") -> str:
         """Deliver a note to a live session, including one the user runs in a terminal.
 
         The session reads the note as a message from another session. It is not
         the same as text that the user types into that session. A session on
         another machine is reached through the relay that runs there.
         """
-        known = self.store.find(project)
-        preferred = known.session_id if known else ""
+        known = self.store.get(session_id) if session_id else self.store.find(project)
+        result = self._send_note(project, note, machine, known.session_id if known else "")
+        if known is not None:
+            self.store.note_event(known.session_id, "Note", f"Reachy sent a note: {note}")
+        self.add_feed(result, "note")
+        self.save_state()
+        return result
+
+    def _send_note(self, project: str, note: str, machine: str, preferred: str) -> str:
         wanted_machine = _fold(machine)
         relays = [m for m in self.relays.machines() if not wanted_machine or wanted_machine in _fold(m)]
         local_ok = not wanted_machine or wanted_machine in {"this", "local", "here", "thispc", "thismachine"}
@@ -208,9 +293,20 @@ class Supervisor:
             return self.send_followup(project, message)
         return self.send_note(project, message)
 
-    def send_followup(self, project: str, message: str) -> str:
+    def message_session(self, session_id: str, message: str, how: str = "auto") -> str:
+        """Send a message to one exact session (used by the dashboard). *how*: auto, continue or note."""
+        session = self.store.get(session_id)
+        if session is None:
+            raise claude_cli.TaskError("That session is not known.")
+        can_continue = session.started_by_reachy and session.state not in (WORKING, NEEDS_YOU)
+        if how == "continue" or (how == "auto" and can_continue):
+            return self.send_followup(session.project, message, session_id=session_id)
+        machine = "" if self.machine_label(session.machine) == self.local_machine else session.machine
+        return self.send_note(session.project, message, machine, session_id=session_id)
+
+    def send_followup(self, project: str, message: str, session_id: str = "") -> str:
         """Send a new message to a session that Reachy started. Raises TaskError if it cannot."""
-        session = self.store.find(project)
+        session = self.store.get(session_id) if session_id else self.store.find(project)
         if session is None:
             raise claude_cli.TaskError(f"No session matches '{project}'.")
         if not session.started_by_reachy:
@@ -223,8 +319,11 @@ class Supervisor:
             raise claude_cli.TaskError(f"{session.project} waits for a permission. Open the session to answer it.")
         claude_cli.send_followup(session.session_id, message, Path(session.cwd))
         self.store.mark_working(session.session_id, task=message)
+        self.store.note_event(session.session_id, "Reachy", f"Reachy continued the session: {message}")
+        result = f"{session.project}: the message is sent. The session is in progress."
+        self.add_feed(result, "message")
         self.save_state()
-        return f"{session.project}: the message is sent. The session is in progress."
+        return result
 
     # -- tasks ---------------------------------------------------------------
 
@@ -240,13 +339,17 @@ class Supervisor:
         )
         claude_cli.build_argv(request)  # validate before the spawn is expected
         self.store.expect_spawn(str(project_dir), task=task)
-        return claude_cli.start_task(request)
+        started = claude_cli.start_task(request)
+        self.add_feed(f"{project_dir.name}: the task is in progress.", "task")
+        return started
 
     # -- delivery ------------------------------------------------------------
 
     def deliver(self, announcement: Announcement) -> str:
         """Speak one announcement and send it to chat. Return the spoken line."""
         line = announcement_line(announcement)
+        self.add_feed(line, announcement.kind)
+        self.save_state()
         if self.settings.speak:
             self._say(line)
         self.chat.send(chat_line(announcement))

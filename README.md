@@ -28,10 +28,23 @@ It is built on the Reachy Mini conversation app from Pollen Robotics. It does no
 - **Three modes:** one agent, a swarm (orchestrator, a maximum of five implementors, then a reviewer), or a plan-only run that writes waves and rows.
 - **Status language:** status lines use ASD-STE100 Simplified Technical English.
 
+## Dashboard
+
+Open the app from Reachy Mini Control, or go to `http://127.0.0.1:7860/supervisor/` on the machine that runs it.
+
+- **Overview:** a 3D map of your machines and sessions, the sessions that need you, the status feed, and a table of all sessions. You can start a task from here.
+- **Session page:** the task, the full last report, the event history, and a box to continue the session or send it a note.
+- **Settings and machines:** each machine's last hook event and relay state, the command that adds a machine, and the app's settings.
+
+A browser on another device needs the token. Enter it on the Settings page. The Reachy voice page of the conversation app stays at `http://127.0.0.1:7860/`.
+
+The dashboard uses Vue and three.js. Both are in `src/reachy_supervisor/dashboard/assets/vendor` with their MIT licences, so the page works with no internet connection and has no build step.
+
 ## What it does not do yet
 
 - It cannot answer a permission prompt for you. Open the session with `claude attach`.
-- It has no dashboard page yet. `GET /supervisor/sessions` returns the session list as JSON.
+- A session stays in "needs you" until its turn ends, also after you answer the prompt.
+- The dashboard shows the app's settings but cannot change them. Edit the `.env` file.
 
 ## Setup
 

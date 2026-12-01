@@ -29,7 +29,7 @@ include-package-data = true
 where = ["src"]
 
 [tool.setuptools.package-data]
-reachy_supervisor = ["profiles/**/*.md", "prompts/*.md", "voice_tools/*.py"]
+reachy_supervisor = ["profiles/**/*.md", "prompts/*.md", "voice_tools/*.py", "dashboard/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

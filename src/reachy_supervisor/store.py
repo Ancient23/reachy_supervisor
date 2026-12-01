@@ -10,7 +10,7 @@ import re
 import time
 import threading
 from typing import Any, Mapping, Optional
-from dataclasses import asdict, dataclass
+from dataclasses import field, asdict, dataclass
 
 
 WORKING = "working"
@@ -31,6 +31,8 @@ DEFAULT_FORGET_ENDED_SECONDS = 12 * 3600.0
 SPAWN_MATCH_SECONDS = 90.0
 MAX_TASK_CHARS = 400
 MAX_MESSAGE_CHARS = 4000
+MAX_EVENTS = 40
+MAX_EVENT_CHARS = 240
 
 
 @dataclass
@@ -49,10 +51,17 @@ class Session:
     task: str = ""
     last_message: str = ""
     turns: int = 0
+    started_at: float = 0.0
+    events: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-ready copy."""
         return asdict(self)
+
+    def add_event(self, now: float, name: str, text: str = "") -> None:
+        """Keep a short history of what happened in this session, newest last."""
+        self.events.append({"t": now, "name": name, "text": " ".join(text.split())[:MAX_EVENT_CHARS]})
+        del self.events[:-MAX_EVENTS]
 
 
 @dataclass(frozen=True)
@@ -91,6 +100,27 @@ class SessionStore:
         self._sessions: dict[str, Session] = {}
         self._expected_spawns: list[tuple[str, float, str]] = []
         self._ignored_cwds: set[str] = set()
+        self._machines: dict[str, float] = {}
+
+    def machines(self) -> dict[str, float]:
+        """Return each machine that sent hook events and the time of its last event."""
+        with self._lock:
+            return dict(self._machines)
+
+    def load_machines(self, items: Any) -> None:
+        """Restore the machine times saved by :meth:`machines`."""
+        with self._lock:
+            for name, seen in items.items() if isinstance(items, dict) else []:
+                if isinstance(name, str) and isinstance(seen, (int, float)):
+                    self._machines[name] = float(seen)
+
+    def note_event(self, session_id: str, name: str, text: str = "", now: Optional[float] = None) -> None:
+        """Add an entry to a session's history that did not come from a hook (a voice or chat action)."""
+        now = time.time() if now is None else now
+        with self._lock:
+            session = self._sessions.get(session_id)
+            if session is not None:
+                session.add_event(now, name, text)
 
     def ignore_cwd(self, cwd: str) -> None:
         """Drop all events from sessions in *cwd* (the app's own helper sessions)."""
@@ -211,16 +241,19 @@ class SessionStore:
         with self._lock:
             if self._ignored_cwds and _norm_path(str(event.get("cwd") or "")) in self._ignored_cwds:
                 return None
+            self._machines[machine] = now
             session = self._sessions.get(session_id)
             if session is None:
                 cwd = str(event.get("cwd") or "")
                 session = Session(session_id=session_id, machine=machine, cwd=cwd, project=project_name(cwd))
+                session.started_at = now
                 claimed = self._claim_spawn(cwd, now)
                 if claimed is not None:
                     session.started_by_reachy = True
                     session.task = claimed
                     session.state = WORKING
                     session.turn_started_at = now
+                    session.add_event(now, "Reachy", f"Reachy started the task: {claimed}")
                 self._sessions[session_id] = session
             elif event.get("cwd") and not session.cwd:
                 session.cwd = str(event["cwd"])
@@ -230,6 +263,8 @@ class SessionStore:
             if name == "SessionStart":
                 if session.state == ENDED:
                     session.state = IDLE
+                source = str(event.get("source") or "").strip()
+                session.add_event(now, name, f"Session started ({source})." if source else "Session started.")
                 return None
 
             if name == "UserPromptSubmit":
@@ -242,20 +277,26 @@ class SessionStore:
                 keep_spoken_task = session.started_by_reachy and session.turns == 1 and bool(session.task)
                 if prompt and not keep_spoken_task:
                     session.task = prompt[:MAX_TASK_CHARS]
+                session.add_event(now, name, f"Work started: {session.task}" if session.task else "Work started.")
                 return None
 
             if name == "Notification":
+                text = str(event.get("message") or event.get("notification_type") or "").strip()
+                if not session.events or session.events[-1].get("text") != " ".join(text.split())[:MAX_EVENT_CHARS]:
+                    session.add_event(now, name, text)
                 return self._on_notification(session, event)
 
             if name == "Stop":
                 message = str(event.get("last_assistant_message") or "").strip()
                 if message:
                     session.last_message = message[:MAX_MESSAGE_CHARS]
+                session.add_event(now, name, "Turn complete.")
                 return self._on_stop(session, now)
 
             if name == "SessionEnd":
                 session.state = ENDED
                 session.detail = str(event.get("reason") or "")
+                session.add_event(now, name, f"Session ended ({session.detail})." if session.detail else "Session ended.")
                 return None
 
             # SubagentStop and unknown events only refresh `updated_at`.
