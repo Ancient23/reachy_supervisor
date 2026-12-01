@@ -1,0 +1,58 @@
+---
+title: Reachy Supervisor
+emoji: 🤖
+colorFrom: blue
+colorTo: gray
+sdk: static
+pinned: false
+license: mit
+tags:
+  - reachy_mini
+  - reachy_mini_python_app
+---
+
+# Reachy Supervisor
+
+Reachy Mini watches your Claude Code sessions. It tells you when a session needs you or completes a long task, in one or two short sentences, by voice and in a Telegram chat. You can also ask it for the status, or tell it to start a coding task.
+
+It is built on the Reachy Mini conversation app from Pollen Robotics. It does not copy that app. It depends on it and adds a profile, two voice tools and a hook receiver.
+
+## What it does
+
+- **Status by voice:** ask "what is going on" and Reachy gives the state of all sessions.
+- **Alerts:** when a session waits for a permission or an answer, Reachy says so and sends a chat message.
+- **Start a task:** say "start a task in shop-api: add a refund endpoint". Reachy reads the task back and waits for you to agree. Say "make it so" to start with no readback.
+- **Three modes:** one agent, a swarm (orchestrator, a maximum of five implementors, then a reviewer), or a plan-only run that writes waves and rows.
+- **Status language:** status lines use ASD-STE100 Simplified Technical English.
+
+## What it does not do yet
+
+- It cannot answer a permission prompt for you. Open the session with `claude attach`.
+- It has no dashboard page yet. `GET /supervisor/sessions` returns the session list as JSON.
+
+## Setup
+
+1. Install the app from the Reachy Mini Control app store, or from this folder.
+2. Copy `.env.example` to `.env` in the app's instance folder and fill it in.
+3. On each machine that runs Claude Code, merge `hooks/claude-settings-hooks.json` into `~/.claude/settings.json`. On another machine, replace `127.0.0.1` with the address of the machine that runs this app.
+4. Start "Reachy Supervisor" in Reachy Mini Control.
+
+Sessions that Reachy starts use the `claude` command that you installed and signed in to. This app never reads your Claude credentials.
+
+## Telegram
+
+1. In Telegram, talk to `@BotFather` and create a bot. Put its token in `TELEGRAM_BOT_TOKEN`.
+2. Send your bot one message. Put your chat id in `TELEGRAM_CHAT_ID`.
+3. Send `status` to the bot at any time to get the state of all sessions.
+
+## Development
+
+```
+uv run --no-project --with pytest python -m pytest tests -q
+```
+
+Set `PYTHONPATH=src` first. The tests need no robot and no network.
+
+## Licence
+
+MIT. See `LICENSE`. The Reachy Mini conversation app that this app depends on is Apache-2.0, from Pollen Robotics.

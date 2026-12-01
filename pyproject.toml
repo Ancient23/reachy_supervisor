@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "reachy_supervisor"
+version = "0.1.0"
+description = "Reachy Mini watches your Claude Code sessions, speaks short status updates, and starts coding tasks by voice."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+keywords = ["reachy-mini-app", "reachy_mini", "claude-code", "voice-assistant"]
+dependencies = [
+    "reachy-mini>=1.15.0",
+    "reachy_mini_conversation_app @ git+https://github.com/pollen-robotics/reachy_mini_conversation_app@v1.2.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.entry-points."reachy_mini_apps"]
+reachy_supervisor = "reachy_supervisor.main:ReachySupervisorApp"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+reachy_supervisor = ["profiles/**/*.md", "prompts/*.md", "voice_tools/*.py"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
