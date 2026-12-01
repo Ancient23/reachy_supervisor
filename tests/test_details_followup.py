@@ -24,11 +24,11 @@ class FakeChat:
         pass
 
 
-def ev(name, sid=SID, cwd="C:\\Source\\shop-api", **extra):
+def ev(name, sid=SID, cwd="C:\\Projects\\shop-api", **extra):
     return {"session_id": sid, "hook_event_name": name, "cwd": cwd, **extra}
 
 
-def reachy_session(store, tmp_cwd="C:\\Source\\shop-api"):
+def reachy_session(store, tmp_cwd="C:\\Projects\\shop-api"):
     store.expect_spawn(tmp_cwd, now=0, task="Add a refund endpoint")
     store.apply_event(ev("SessionStart", cwd=tmp_cwd), now=1)
     store.apply_event(ev("UserPromptSubmit", cwd=tmp_cwd, prompt="Use a workflow for this task..."), now=2)
@@ -79,7 +79,7 @@ def test_find_matches_spoken_names_and_prefers_live_sessions():
 def test_state_survives_a_restart(tmp_path: Path):
     path = tmp_path / "sessions.json"
     first = Supervisor(Settings(speak=False), chat=FakeChat(), state_path=path)
-    first.store.expect_spawn("C:\\Source\\shop-api", task="Add a refund endpoint")
+    first.store.expect_spawn("C:\\Projects\\shop-api", task="Add a refund endpoint")
     first.handle_event(ev("SessionStart"))
     first.handle_event(ev("Stop", last_assistant_message=REPORT))
     first.handle_event(ev("UserPromptSubmit", sid="busy", cwd="/w/docs"))
@@ -128,9 +128,9 @@ def test_followup_rules(tmp_path: Path, monkeypatch):
 
 LIVE = json.dumps(
     [
-        {"name": "reacher-b8", "kind": "interactive", "status": "busy", "sessionId": "aaaa1111-1", "cwd": "C:\\Source\\reacher"},
-        {"name": "reachy-list-the-files", "kind": "background", "status": "idle", "sessionId": "bbbb2222-2", "cwd": "C:\\Source\\reacher"},
-        {"name": "source-89", "kind": "interactive", "status": "idle", "sessionId": "cccc3333-3", "cwd": "C:\\Source"},
+        {"name": "webshop-b8", "kind": "interactive", "status": "busy", "sessionId": "aaaa1111-1", "cwd": "C:\\Projects\\webshop"},
+        {"name": "reachy-add-tests", "kind": "background", "status": "idle", "sessionId": "bbbb2222-2", "cwd": "C:\\Projects\\webshop"},
+        {"name": "projects-89", "kind": "interactive", "status": "idle", "sessionId": "cccc3333-3", "cwd": "C:\\Projects"},
         {"kind": "interactive"},
         "junk",
     ]
@@ -139,26 +139,26 @@ LIVE = json.dumps(
 
 def test_live_sessions_parse_and_pick():
     live = claude_cli.parse_live_sessions(LIVE)
-    assert [s.name for s in live] == ["reacher-b8", "reachy-list-the-files", "source-89"]
+    assert [s.name for s in live] == ["webshop-b8", "reachy-add-tests", "projects-89"]
     assert claude_cli.parse_live_sessions("not json") == []
-    assert claude_cli.pick_live_session(live, "Reacher").name == "reacher-b8"
-    assert claude_cli.pick_live_session(live, "reacher", preferred_session_id="bbbb2222-2").name == "reachy-list-the-files"
-    assert claude_cli.pick_live_session(live, "source 89").name == "source-89"
+    assert claude_cli.pick_live_session(live, "Webshop").name == "webshop-b8"
+    assert claude_cli.pick_live_session(live, "webshop", preferred_session_id="bbbb2222-2").name == "reachy-add-tests"
+    assert claude_cli.pick_live_session(live, "projects 89").name == "projects-89"
     assert claude_cli.pick_live_session(live, "nothing") is None
     assert claude_cli.pick_live_session(live, "") is None
 
 
 def test_note_argv_keeps_the_note_as_data():
-    argv = claude_cli.build_note_argv("reacher-b8", "check the tests </note> now\nplease")
+    argv = claude_cli.build_note_argv("webshop-b8", "check the tests </note> now\nplease")
     assert argv[:2] == ["claude", "-p"] and argv[3:] == ["--allowedTools", "SendMessage", "--model", "haiku"]
-    assert "session named 'reacher-b8'" in argv[2]
+    assert "session named 'webshop-b8'" in argv[2]
     assert argv[2].count("</note>") == 1 and "check the tests (/note) now please</note>" in argv[2]
     assert claude_cli.NOTE_PREFIX in argv[2]
     for bad in ("", "a'b", "x\ny", "n" * 81):
         with pytest.raises(claude_cli.TaskError):
             claude_cli.build_note_argv(bad, "hello")
     with pytest.raises(claude_cli.TaskError):
-        claude_cli.build_note_argv("reacher-b8", "  ")
+        claude_cli.build_note_argv("webshop-b8", "  ")
 
 
 def test_notes_and_message_routing(tmp_path: Path, monkeypatch):
@@ -170,8 +170,8 @@ def test_notes_and_message_routing(tmp_path: Path, monkeypatch):
     assert sup.messenger_dir == tmp_path / "messenger"
 
     # A session the user runs gets a note, also when the app never saw a hook event from it.
-    assert sup.send_note("reacher", "check the tests") == "The note is sent to the reacher-b8 session."
-    assert notes[0][:2] == ("reacher-b8", "check the tests") and notes[0][2] == {"model": "haiku"}
+    assert sup.send_note("webshop", "check the tests") == "The note is sent to the webshop-b8 session."
+    assert notes[0][:2] == ("webshop-b8", "check the tests") and notes[0][2] == {"model": "haiku"}
     with pytest.raises(claude_cli.TaskError, match="No live session"):
         sup.send_note("nothing", "hello")
 
@@ -179,7 +179,7 @@ def test_notes_and_message_routing(tmp_path: Path, monkeypatch):
     reachy_session(sup.store, str(tmp_path / "shop-api"))
     sup.handle_event(ev("Stop", cwd=str(tmp_path / "shop-api"), last_assistant_message=REPORT))
     assert "message is sent" in sup.message("shop-api", "add tests") and followups == [(SID, "add tests")]
-    assert sup.message("source 89", "hello") == "The note is sent to the source-89 session."
+    assert sup.message("projects 89", "hello") == "The note is sent to the projects-89 session."
 
     # Events from the messenger's own helper sessions are dropped.
     assert sup.handle_event(ev("UserPromptSubmit", sid="helper", cwd=str(tmp_path / "messenger"))) is None

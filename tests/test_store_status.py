@@ -2,12 +2,12 @@ from reachy_supervisor.store import IDLE, ENDED, WORKING, NEEDS_YOU, SessionStor
 from reachy_supervisor.status import summary_line, announcement_line
 
 
-def ev(name, sid="s1", cwd="C:\\Source\\shop-api", **extra):
+def ev(name, sid="s1", cwd="C:\\Projects\\shop-api", **extra):
     return {"session_id": sid, "hook_event_name": name, "cwd": cwd, **extra}
 
 
 def test_project_name_handles_both_separators():
-    assert project_name("C:\\Source\\shop-api\\") == "shop-api"
+    assert project_name("C:\\Projects\\shop-api\\") == "shop-api"
     assert project_name("/home/me/docs-site") == "docs-site"
     assert project_name("") == "unknown project"
 
@@ -49,7 +49,7 @@ def test_short_turn_is_silent_and_long_turn_is_announced():
 
 def test_session_started_by_reachy_is_always_announced():
     store = SessionStore(min_turn_seconds=120)
-    store.expect_spawn("c:/source/shop-api/", now=0)
+    store.expect_spawn("c:/projects/shop-api/", now=0)
     store.apply_event(ev("SessionStart", source="startup"), now=3)
     assert store.get("s1").started_by_reachy is True
     assert store.apply_event(ev("Stop"), now=10) is not None
@@ -60,7 +60,7 @@ def test_session_started_by_reachy_is_always_announced():
 
 def test_spawn_claim_expires():
     store = SessionStore()
-    store.expect_spawn("C:\\Source\\shop-api", now=0)
+    store.expect_spawn("C:\\Projects\\shop-api", now=0)
     store.apply_event(ev("SessionStart"), now=500)
     assert store.get("s1").started_by_reachy is False
 
@@ -76,8 +76,8 @@ def test_ended_sessions_are_forgotten_later():
 def test_summary_lines():
     store = SessionStore()
     assert summary_line(store.sessions()) == "No sessions are active."
-    store.apply_event(ev("UserPromptSubmit", sid="a", cwd="/w/reacher"), now=0)
-    assert summary_line(store.sessions(now=1)) == "1 session is in progress: reacher."
+    store.apply_event(ev("UserPromptSubmit", sid="a", cwd="/w/webshop"), now=0)
+    assert summary_line(store.sessions(now=1)) == "1 session is in progress: webshop."
     store.apply_event(ev("UserPromptSubmit", sid="b", cwd="/w/docs-site"), now=1)
     store.apply_event(
         ev("Notification", sid="c", cwd="/w/shop-api", notification_type="permission_prompt", message="x"), now=2

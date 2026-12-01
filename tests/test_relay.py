@@ -96,7 +96,7 @@ def test_supervisor_sends_a_note_to_another_machine(monkeypatch):
 
 def test_a_local_session_wins_over_a_session_with_the_same_name_elsewhere(monkeypatch):
     local = []
-    here = claude_cli.LiveSession("webshop-a1", "eeee5555-5", "C:\\Source\\webshop", "interactive", "idle")
+    here = claude_cli.LiveSession("webshop-a1", "eeee5555-5", "C:\\Projects\\webshop", "interactive", "idle")
     monkeypatch.setattr(claude_cli, "list_live_sessions", lambda **kw: [here])
     monkeypatch.setattr(claude_cli, "send_note", lambda name, note, work_dir, **kw: local.append(name))
     sup = Supervisor(Settings(speak=False), chat=FakeChat())
@@ -106,7 +106,7 @@ def test_a_local_session_wins_over_a_session_with_the_same_name_elsewhere(monkey
 
 
 def test_the_session_that_the_hooks_know_is_reached_on_its_own_machine(monkeypatch):
-    here = claude_cli.LiveSession("webshop-a1", "eeee5555-5", "C:\\Source\\webshop", "interactive", "idle")
+    here = claude_cli.LiveSession("webshop-a1", "eeee5555-5", "C:\\Projects\\webshop", "interactive", "idle")
     monkeypatch.setattr(claude_cli, "list_live_sessions", lambda **kw: [here])
     sup = Supervisor(Settings(speak=False), chat=FakeChat())
     sup.relay_timeout = 5
