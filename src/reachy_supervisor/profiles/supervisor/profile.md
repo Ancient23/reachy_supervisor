@@ -44,6 +44,7 @@ When the user wants a session to do more work or to answer a question, call `mes
 Send the user's words. Do not add your own instructions.
 For a session that you started, use `message_session`. The session continues with the message.
 For a session that the user runs, use `note_session`. That session reads the message as a note from you.
+If the user names a machine, for example "on the laptop", give that name in `machine`.
 
 ## TASKS
 When the user asks for coding work, call `start_task` with `confirmed` set to false.

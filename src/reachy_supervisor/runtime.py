@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import os
+import re
 import json
 import queue
 import logging
@@ -15,9 +16,14 @@ from . import speaker, claude_cli
 from .store import WORKING, NEEDS_YOU, DEFAULT_MIN_TURN_SECONDS, Announcement, SessionStore
 from .status import chat_line, details_text, summary_line, announcement_line
 from .telegram import TelegramChat
+from .relay_hub import RelayHub
 
 
 logger = logging.getLogger(__name__)
+
+
+def _fold(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (text or "").lower())
 
 HELP_TEXT = (
     "Send 'status' for the state of all sessions.\n"
@@ -84,6 +90,8 @@ class Supervisor:
         base = state_path.parent if state_path is not None else Path(tempfile.gettempdir()) / "reachy_supervisor"
         self.messenger_dir = base / "messenger"
         self.store.ignore_cwd(str(self.messenger_dir))
+        self.relays = RelayHub()
+        self.relay_timeout = 45.0
         self._load_state()
         self.chat = chat or TelegramChat(self.settings.telegram_token, self.settings.telegram_chat_id)
         self._say = say
@@ -155,19 +163,43 @@ class Supervisor:
 
     # -- follow-up messages --------------------------------------------------
 
-    def send_note(self, project: str, note: str) -> str:
-        """Deliver a note to a live session on this machine, including one the user runs in a terminal.
+    def send_note(self, project: str, note: str, machine: str = "") -> str:
+        """Deliver a note to a live session, including one the user runs in a terminal.
 
         The session reads the note as a message from another session. It is not
-        the same as text that the user types into that session.
+        the same as text that the user types into that session. A session on
+        another machine is reached through the relay that runs there.
         """
         known = self.store.find(project)
-        live = claude_cli.list_live_sessions()
-        target = claude_cli.pick_live_session(live, project, preferred_session_id=known.session_id if known else "")
-        if target is None:
-            raise claude_cli.TaskError(f"No live session on this machine matches '{project}'.")
-        claude_cli.send_note(target.name, note, self.messenger_dir, model=self.settings.messenger_model)
-        return f"The note is sent to the {target.name} session."
+        preferred = known.session_id if known else ""
+        wanted_machine = _fold(machine)
+        relays = [m for m in self.relays.machines() if not wanted_machine or wanted_machine in _fold(m)]
+        local_ok = not wanted_machine or wanted_machine in {"this", "local", "here", "thispc", "thismachine"}
+
+        # 1. The exact session that the hooks know, on the machine where it runs.
+        for name in relays:
+            hit = claude_cli.pick_live_session(self.relays.live_sessions(name), "", preferred_session_id=preferred)
+            if hit is not None:
+                return self._send_remote_note(name, hit.name, note)
+        # 2. A session on this machine.
+        if local_ok:
+            target = claude_cli.pick_live_session(claude_cli.list_live_sessions(), project, preferred_session_id=preferred)
+            if target is not None:
+                claude_cli.send_note(target.name, note, self.messenger_dir, model=self.settings.messenger_model)
+                return f"The note is sent to the {target.name} session."
+        # 3. A session on another machine, found by name.
+        for name in relays:
+            hit = claude_cli.pick_live_session(self.relays.live_sessions(name), project)
+            if hit is not None:
+                return self._send_remote_note(name, hit.name, note)
+        where = f"on {machine}" if machine else "on this machine or on a machine with a relay"
+        raise claude_cli.TaskError(f"No live session {where} matches '{project}'.")
+
+    def _send_remote_note(self, machine: str, target: str, note: str) -> str:
+        ok, error = self.relays.send(machine, target, note, timeout=self.relay_timeout)
+        if not ok:
+            raise claude_cli.TaskError(f"The note did not reach {target} on {machine}: {error or 'unknown error'}.")
+        return f"The note is sent to the {target} session on {machine}."
 
     def message(self, project: str, message: str) -> str:
         """Send a message the best way: a follow-up to Reachy's own idle session, else a note."""

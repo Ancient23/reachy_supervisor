@@ -201,7 +201,7 @@ def test_chat_commands(tmp_path: Path, monkeypatch):
     sup.handle_chat_text("what is this: a question")
     assert "Last report:" in chat.sent[0]
     assert chat.sent[1] == "shop-api: the message is sent. The session is in progress."
-    assert chat.sent[2] == "No live session on this machine matches 'unknown'."
+    assert chat.sent[2] == "No live session on this machine or on a machine with a relay matches 'unknown'."
     assert chat.sent[3] == "No session matches 'nothing'."
     assert chat.sent[4].startswith("Send 'status'")
     json.dumps(sup.store.dump())

@@ -65,7 +65,25 @@ Reachy can watch Claude Code sessions on other machines on the same network.
 
 To undo it, run `python install_hooks.py --remove`. The script keeps a backup of `settings.json`.
 
-Reachy can watch sessions on other machines and report on them. It can start tasks, continue sessions and send notes only on its own machine.
+### Notes to sessions on other machines
+
+Add `--relay` to the command in step 3:
+
+```
+python install_hooks.py --host <address of the app's machine> --machine laptop --token <your token> --relay
+```
+
+This starts a small relay on that machine and sets it to start at login (on Windows; on macOS and Linux the script prints the command to add to your login items). Then you can say "send a note to the webshop session on the laptop".
+
+How the relay works, and its limits:
+
+- The relay asks the app for waiting notes every few seconds. The app never connects to the other machine.
+- For each note, the relay runs one fixed `claude` command that sends the note text to a session. It cannot run any other command.
+- The relay needs the app's token. The app refuses a relay when no token is set.
+- Anyone on your network who has the token can send notes to your sessions. Keep the token private.
+- Each note uses a little of your Claude plan on the machine that delivers it.
+
+Reachy can watch sessions on other machines, report on them and send them notes. It can start tasks and continue sessions only on its own machine.
 
 ## Telegram
 
@@ -78,7 +96,7 @@ Reachy can watch sessions on other machines and report on them. It can start tas
 ## Development
 
 ```
-uv run --no-project --with pytest python -m pytest tests -q
+uv run --no-project --with pytest --with fastapi --with httpx python -m pytest tests -q
 ```
 
 Set `PYTHONPATH=src` first. The tests need no robot and no network.
