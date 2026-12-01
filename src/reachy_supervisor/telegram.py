@@ -28,6 +28,11 @@ class TelegramChat:
         self._timeout = timeout
         self._offset: Optional[int] = None
         self._thread: Optional[threading.Thread] = None
+        self._stopped = threading.Event()
+
+    def stop(self) -> None:
+        """Stop reading replies. The reader ends after its current wait."""
+        self._stopped.set()
 
     @property
     def enabled(self) -> bool:
@@ -85,10 +90,11 @@ class TelegramChat:
             return
 
         def _loop() -> None:
-            while not stop_event.is_set():
+            while not stop_event.is_set() and not self._stopped.is_set():
                 try:
                     for text in self.poll_once():
-                        on_text(text)
+                        if not self._stopped.is_set():
+                            on_text(text)
                 except (urllib.error.URLError, OSError, ValueError) as exc:
                     logger.debug("Telegram poll failed: %s", type(exc).__name__)
                     stop_event.wait(5.0)

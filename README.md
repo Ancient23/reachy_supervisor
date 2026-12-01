@@ -34,7 +34,10 @@ Open the app from Reachy Mini Control, or go to `http://127.0.0.1:7860/superviso
 
 - **Overview:** a 3D map of your machines and sessions, the sessions that need you, the status feed, and a table of all sessions. You can start a task from here.
 - **Session page:** the task, the full last report, the event history, and a box to continue the session or send it a note.
-- **Settings and machines:** each machine's last hook event and relay state, the command that adds a machine, and the app's settings.
+- **Settings and machines:** each machine's last hook event and relay state, the command that adds a machine, and the app's settings. A change is saved to the `.env` file and used at once.
+- **Persona and prompts:** Reachy's system prompt, its voice tools, and the three task prompts. A persona change needs an app restart, and the page has a button for that. A prompt change applies to the next task.
+
+You can change settings, the persona and the prompts only in a browser on the machine that runs the app. Your edits are kept in the app's data folder, not in the installed package, so an update of the app does not remove them. A persona that you never edited follows the app's updates.
 
 A browser on another device needs the token. Enter it on the Settings page. The Reachy voice page of the conversation app stays at `http://127.0.0.1:7860/`.
 
@@ -44,7 +47,6 @@ The dashboard uses Vue and three.js. Both are in `src/reachy_supervisor/dashboar
 
 - It cannot answer a permission prompt for you. Open the session with `claude attach`.
 - A session stays in "needs you" until its turn ends, also after you answer the prompt.
-- The dashboard shows the app's settings but cannot change them. Edit the `.env` file.
 
 ## Setup
 

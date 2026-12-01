@@ -14,10 +14,6 @@ from pathlib import Path
 
 _PACKAGE_DIR = Path(__file__).parent
 
-# The conversation app reads these when it is imported, so set them first.
-os.environ.setdefault("REACHY_MINI_EXTERNAL_PROFILES_DIRECTORY", str(_PACKAGE_DIR / "profiles"))
-os.environ.setdefault("REACHY_MINI_EXTERNAL_TOOLS_DIRECTORY", str(_PACKAGE_DIR / "voice_tools"))
-os.environ.setdefault("REACHY_MINI_CUSTOM_PROFILE", "supervisor")
 
 
 def default_instance_dir() -> Path:
@@ -27,8 +23,27 @@ def default_instance_dir() -> Path:
     return Path(user_config_dir("reachy_mini")) / "supervisor_app"
 
 
-# Without this, the app would share saved settings and memory with the stock conversation app.
+def editable_profiles_dir() -> Path:
+    """Return the profiles folder for the conversation app.
+
+    The persona is copied to the data folder, so the dashboard can edit it
+    without a change to the installed package. If that fails, the packaged
+    persona is used and it cannot be edited.
+    """
+    from .config_store import sync_default_profile
+
+    try:
+        return sync_default_profile(Path(os.environ["REACHY_MINI_INSTANCE_PATH"]) / "profiles")
+    except OSError:
+        return _PACKAGE_DIR / "profiles"
+
+
+# The conversation app reads these when it is imported, so set them first.
+# Without the instance path, the app would share saved settings and memory with the stock conversation app.
 os.environ.setdefault("REACHY_MINI_INSTANCE_PATH", str(default_instance_dir()))
+os.environ.setdefault("REACHY_MINI_EXTERNAL_PROFILES_DIRECTORY", str(editable_profiles_dir()))
+os.environ.setdefault("REACHY_MINI_EXTERNAL_TOOLS_DIRECTORY", str(_PACKAGE_DIR / "voice_tools"))
+os.environ.setdefault("REACHY_MINI_CUSTOM_PROFILE", "supervisor")
 
 from reachy_mini import ReachyMini  # noqa: E402
 from reachy_mini_conversation_app.main import ReachyMiniConversationApp  # noqa: E402

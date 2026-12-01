@@ -110,5 +110,12 @@ code.block { flex: 1 1 420px; min-width: 0; overflow-x: auto; white-space: nowra
 .kv dd { margin: 0; overflow-wrap: anywhere; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 18px; align-items: start; }
 .grid .wide { grid-column: 1 / -1; }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px 18px; align-items: start; }
+.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.field-wide { grid-column: 1 / -1; }
+.field input, .field select { width: 100%; }
+.choice.tool { border-top: 1px solid var(--line-soft); padding: 8px 0 2px; }
+.btn.tab { background: #1c2633; color: #fff; border-color: #3a4656; font-weight: 500; }
+textarea:disabled, input:disabled, select:disabled { opacity: 0.6; }
 .banner { background: #2a1a1a; border: 1px solid #5a2e2e; color: #ffc9c9; border-radius: 10px; padding: 12px 14px; }
 @media (max-width: 640px) { .main { padding: 16px; } .event .name { width: 96px; } .kv { grid-template-columns: 1fr; } }

@@ -11,11 +11,12 @@ import logging
 import tempfile
 import threading
 import collections
+import urllib.request
 from typing import Any, Mapping, Callable, Optional
 from pathlib import Path
 from dataclasses import dataclass
 
-from . import speaker, claude_cli
+from . import speaker, claude_cli, config_store
 from .store import WORKING, NEEDS_YOU, DEFAULT_MIN_TURN_SECONDS, Announcement, SessionStore
 from .status import chat_line, details_text, summary_line, announcement_line
 from .telegram import TelegramChat
@@ -24,6 +25,7 @@ from .relay_hub import RelayHub
 
 logger = logging.getLogger(__name__)
 
+DAEMON_RESTART_URL = "http://127.0.0.1:8000/api/apps/restart-current-app"
 MAX_FEED = 60
 LOCAL_NAMES = {"local", "127.0.0.1", "::1", "localhost"}
 
@@ -105,6 +107,7 @@ class Supervisor:
         self._say = say
         self._outbox: "queue.Queue[Optional[Announcement]]" = queue.Queue()
         self._worker: Optional[threading.Thread] = None
+        self._stop_event: Optional[threading.Event] = None
 
     # -- saved state ---------------------------------------------------------
 
@@ -137,6 +140,97 @@ class Supervisor:
             temporary.replace(self._state_path)
         except OSError as exc:
             logger.warning("Could not save sessions: %s", type(exc).__name__)
+
+    # -- settings, persona and prompts (edited in the dashboard) --------------
+
+    @property
+    def instance_dir(self) -> Optional[Path]:
+        """Return the app's data folder, or None when the app runs with no saved state."""
+        return self._state_path.parent if self._state_path is not None else None
+
+    def _need_instance(self) -> Path:
+        folder = self.instance_dir
+        if folder is None:
+            raise config_store.ConfigError("The app has no data folder, so it cannot save changes.")
+        return folder
+
+    def config_payload(self, *, local: bool) -> dict[str, Any]:
+        """Return what the editors show. Tokens are sent only to a browser on this machine."""
+        folder = self.instance_dir
+        settings = self.settings
+        return {
+            "editable": local and folder is not None,
+            "settings": {
+                "speak": settings.speak,
+                "min_turn_seconds": settings.min_turn_seconds,
+                "projects_root": str(settings.projects_root),
+                "permission_mode": settings.permission_mode,
+                "orchestrator_model": settings.orchestrator_model,
+                "messenger_model": settings.messenger_model,
+                "telegram_chat_id": settings.telegram_chat_id if local else "",
+                "telegram_token_set": bool(settings.telegram_token),
+                "hook_token": settings.hook_token if local else "",
+                "hook_token_set": bool(settings.hook_token),
+            },
+            "permission_modes": sorted(claude_cli.VALID_PERMISSION_MODES),
+            "persona": config_store.read_persona((folder or Path()) / "profiles"),
+            "prompts": config_store.read_prompts(folder / "prompts" if folder is not None else None),
+        }
+
+    def save_settings(self, changes: Mapping[str, Any]) -> None:
+        """Check the values, write them to the .env file and use them at once. Raises ConfigError."""
+        folder = self._need_instance()
+        values = config_store.validate_settings(changes)
+        if not values:
+            return
+        config_store.update_env_file(folder / ".env", values)
+        os.environ.update(values)
+        self.apply_settings(Settings.from_env())
+
+    def apply_settings(self, settings: Settings) -> None:
+        """Use new settings without a restart."""
+        old = self.settings
+        self.settings = settings
+        self.store.min_turn_seconds = settings.min_turn_seconds
+        telegram_changed = (old.telegram_token, old.telegram_chat_id) != (
+            settings.telegram_token,
+            settings.telegram_chat_id,
+        )
+        if telegram_changed:
+            self.chat.stop()
+            self.chat = TelegramChat(settings.telegram_token, settings.telegram_chat_id)
+            if self._stop_event is not None:
+                self.chat.start_polling(self.handle_chat_text, self._stop_event)
+
+    def restart_app(self, delay: float = 0.6) -> None:
+        """Ask the Reachy Mini daemon on this machine to restart the app, after the reply is sent."""
+
+        def _ask() -> None:
+            request = urllib.request.Request(DAEMON_RESTART_URL, data=b"", method="POST")
+            try:
+                urllib.request.urlopen(request, timeout=20).close()
+            except Exception as exc:
+                logger.warning("The daemon did not restart the app: %s", type(exc).__name__)
+
+        timer = threading.Timer(delay, _ask)
+        timer.daemon = True
+        timer.start()
+
+    def save_persona(self, prompt: str, tools: list[str]) -> None:
+        """Save the persona. The voice session reads it when the app starts."""
+        config_store.write_persona(self._need_instance() / "profiles", prompt, tools)
+
+    def restore_persona(self) -> None:
+        """Put the packaged persona back."""
+        config_store.restore_persona(self._need_instance() / "profiles")
+
+    def save_prompt(self, mode: str, text: str) -> None:
+        """Save one task prompt. The next task uses it."""
+        config_store.write_prompt(self._need_instance() / "prompts", mode, text)
+
+    def restore_prompt(self, mode: str) -> None:
+        """Use the packaged task prompt again."""
+        config_store.restore_prompt(self._need_instance() / "prompts", mode)
 
     # -- dashboard data -------------------------------------------------------
 
@@ -336,6 +430,7 @@ class Supervisor:
             mode=mode,
             permission_mode=self.settings.permission_mode,
             model=self.settings.orchestrator_model or None,
+            prompts_override=self.instance_dir / "prompts" if self.instance_dir is not None else None,
         )
         claude_cli.build_argv(request)  # validate before the spawn is expected
         self.store.expect_spawn(str(project_dir), task=task)
@@ -359,6 +454,7 @@ class Supervisor:
         """Start the delivery worker and the chat reader."""
         if self._worker is not None:
             return
+        self._stop_event = stop_event
 
         def _loop() -> None:
             while not stop_event.is_set():

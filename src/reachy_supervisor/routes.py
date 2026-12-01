@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .runtime import Supervisor
 from .claude_cli import TaskError
+from .config_store import ConfigError
 
 
 logger = logging.getLogger(__name__)
@@ -89,6 +90,61 @@ def mount_routes(app: FastAPI, supervisor: Supervisor) -> None:
                 "token_set": bool(supervisor.settings.hook_token),
             }
         )
+
+    # -- editors: settings, persona, task prompts -----------------------------
+    # Reading needs the same access as the rest of the dashboard. Changing is
+    # allowed only from a browser on this machine, with or without a token,
+    # because these values include the permission mode and the tokens.
+
+    def _local_only() -> JSONResponse:
+        return JSONResponse(
+            {"ok": False, "message": "Change settings in a browser on the machine that runs the app."}, status_code=403
+        )
+
+    def _edit(request: Request, action: Any) -> JSONResponse:
+        if not _is_local(request):
+            return _local_only()
+        try:
+            action()
+        except (ConfigError, TaskError) as exc:
+            return JSONResponse({"ok": False, "message": str(exc)})
+        except OSError as exc:
+            return JSONResponse({"ok": False, "message": f"The file was not saved: {type(exc).__name__}."})
+        return JSONResponse({"ok": True, "message": "Saved.", "config": supervisor.config_payload(local=True)})
+
+    @app.get("/supervisor/api/config")
+    def _api_config(request: Request) -> JSONResponse:
+        if not _allowed(request):
+            return _denied()
+        return JSONResponse(supervisor.config_payload(local=_is_local(request)))
+
+    @app.post("/supervisor/api/config/settings")
+    def _api_settings(request: Request, body: dict[str, Any] = Body(...)) -> JSONResponse:
+        return _edit(request, lambda: supervisor.save_settings(body))
+
+    @app.post("/supervisor/api/config/persona")
+    def _api_persona(request: Request, body: dict[str, Any] = Body(...)) -> JSONResponse:
+        if body.get("restore"):
+            return _edit(request, supervisor.restore_persona)
+        tools = body.get("tools")
+        return _edit(
+            request,
+            lambda: supervisor.save_persona(str(body.get("prompt") or ""), list(tools) if isinstance(tools, list) else []),
+        )
+
+    @app.post("/supervisor/api/config/prompt")
+    def _api_prompt(request: Request, body: dict[str, Any] = Body(...)) -> JSONResponse:
+        mode = str(body.get("mode") or "")
+        if body.get("restore"):
+            return _edit(request, lambda: supervisor.restore_prompt(mode))
+        return _edit(request, lambda: supervisor.save_prompt(mode, str(body.get("text") or "")))
+
+    @app.post("/supervisor/api/restart")
+    def _api_restart(request: Request) -> JSONResponse:
+        if not _is_local(request):
+            return _local_only()
+        supervisor.restart_app()
+        return JSONResponse({"ok": True, "message": "The app restarts now. Reachy greets you when it is ready."})
 
     @app.post("/supervisor/api/task")
     def _api_task(request: Request, body: dict[str, Any] = Body(...)) -> JSONResponse:

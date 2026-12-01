@@ -21,7 +21,7 @@ async function api(path, body) {
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || 'The app did not answer (' + response.status + ').');
+  if (!response.ok) throw new Error(data.error || data.message || 'The app did not answer (' + response.status + ').');
   return data;
 }
 
@@ -361,7 +361,62 @@ const Settings = {
       refresh();
     }
     const now = computed(() => (store.data ? store.data.now : 0));
-    return { store, setup, machineName, relay, copied, command, copy, tokenInput, saveToken, ago, now };
+
+    // The editable app settings. Only a browser on the app's machine can save them.
+    const config = ref(null);
+    const form = reactive({
+      speak: true, min_turn_seconds: 120, projects_root: '', permission_mode: 'auto',
+      orchestrator_model: '', messenger_model: 'haiku', telegram_token: '', telegram_chat_id: '', hook_token: '',
+    });
+    const saving = reactive({ busy: false, message: '', ok: true });
+    function fill(next) {
+      config.value = next;
+      const s = next.settings;
+      Object.assign(form, {
+        speak: s.speak, min_turn_seconds: s.min_turn_seconds, projects_root: s.projects_root,
+        permission_mode: s.permission_mode, orchestrator_model: s.orchestrator_model,
+        messenger_model: s.messenger_model, telegram_token: '', telegram_chat_id: s.telegram_chat_id,
+        hook_token: s.hook_token,
+      });
+    }
+    async function loadConfig() {
+      try { fill(await api('config')); } catch (error) { config.value = null; }
+    }
+    onMounted(loadConfig);
+    async function post(changes, done) {
+      saving.busy = true;
+      saving.message = '';
+      try {
+        const result = await api('config/settings', changes);
+        saving.ok = result.ok;
+        saving.message = result.ok ? done : result.message;
+        if (result.ok) {
+          fill(result.config);
+          try { setup.value = await api('setup'); } catch (error) { /* keep the old command */ }
+        }
+      } catch (error) {
+        saving.ok = false;
+        saving.message = error.message;
+      }
+      saving.busy = false;
+      refresh();
+    }
+    function saveSettings() {
+      const s = config.value.settings;
+      const changes = {};
+      for (const key of ['speak', 'min_turn_seconds', 'projects_root', 'permission_mode', 'orchestrator_model', 'messenger_model', 'telegram_chat_id', 'hook_token']) {
+        if (String(form[key]) !== String(s[key])) changes[key] = form[key];
+      }
+      if (form.telegram_token.trim()) changes.telegram_token = form.telegram_token.trim();
+      if (!Object.keys(changes).length) { saving.ok = true; saving.message = 'Nothing changed.'; return; }
+      post(changes, 'Saved. The app uses the new settings now.');
+    }
+    const newToken = () => post({ hook_token: 'generate' }, 'A new token is set. Run the install command again on each other machine.');
+
+    return {
+      store, setup, machineName, relay, copied, command, copy, tokenInput, saveToken, ago, now,
+      config, form, saving, saveSettings, newToken,
+    };
   },
   template: `
   <div class="head"><h1>Settings and machines</h1></div>
@@ -409,8 +464,36 @@ const Settings = {
       <div><button class="btn" type="button" @click="saveToken">Save in this browser</button></div>
     </section>
 
-    <section class="panel" v-if="store.data">
+    <form class="panel wide" v-if="config && config.editable" @submit.prevent="saveSettings">
+      <div class="panel-head"><h2>App settings</h2><span class="hint">Saved to the .env file in the app's data folder. The app uses a change at once.</span></div>
+      <div class="fields">
+        <label class="choice field-wide"><input type="checkbox" v-model="form.speak"><span>Say alerts aloud<small>When this is off, alerts go to the status feed and to Telegram only.</small></span></label>
+        <div class="field"><label for="minturn">Announce a completed turn after (seconds)</label><input id="minturn" type="number" min="0" max="86400" step="1" v-model="form.min_turn_seconds"><small class="hint">A session that Reachy started is always announced.</small></div>
+        <div class="field"><label for="root">Folder that holds your projects</label><input id="root" class="mono" v-model="form.projects_root" autocomplete="off"><small class="hint">"Start a task in shop-api" runs in a folder of this folder.</small></div>
+        <div class="field"><label for="perm">Permission mode for tasks that Reachy starts</label>
+          <select id="perm" v-model="form.permission_mode"><option v-for="m in config.permission_modes" :key="m">{{ m }}</option></select>
+          <small class="hint" v-if="form.permission_mode === 'bypassPermissions'" style="color:var(--orange)">bypassPermissions skips all permission checks. Use it only in folders you trust fully.</small>
+        </div>
+        <div class="field"><label for="orch">Orchestrator model</label><input id="orch" class="mono" v-model="form.orchestrator_model" placeholder="your default" autocomplete="off"><small class="hint">The model of the session that Reachy starts. Empty uses your Claude Code default.</small></div>
+        <div class="field"><label for="helper">Model that delivers notes</label><input id="helper" class="mono" v-model="form.messenger_model" autocomplete="off"></div>
+        <div class="field"><label for="bot">Telegram bot token</label><input id="bot" type="password" v-model="form.telegram_token" autocomplete="off" :placeholder="config.settings.telegram_token_set ? 'A token is set. Leave this empty to keep it.' : 'From @BotFather'"></div>
+        <div class="field"><label for="chat">Telegram chat id</label><input id="chat" class="mono" v-model="form.telegram_chat_id" autocomplete="off"><small class="hint">Empty turns Telegram off.</small></div>
+        <div class="field field-wide"><label for="hooktoken">Token for other machines and other browsers</label>
+          <div class="code-row"><input id="hooktoken" class="mono" style="flex:1 1 320px;min-width:0" v-model="form.hook_token" autocomplete="off">
+          <button class="btn" type="button" :disabled="saving.busy" @click="newToken">Make a new token</button></div>
+          <small class="hint">After a change, each other machine needs the new token. Run the install command there again.</small>
+        </div>
+      </div>
+      <div class="code-row" style="align-items:center">
+        <button class="btn primary" type="submit" :disabled="saving.busy">{{ saving.busy ? 'Saving' : 'Save settings' }}</button>
+        <span class="result" :class="{ bad: !saving.ok }" role="status" v-if="saving.message">{{ saving.message }}</span>
+      </div>
+      <div><a class="btn" href="/">Voice, personality and robot settings</a></div>
+    </form>
+
+    <section class="panel" v-else-if="store.data">
       <h2>App settings</h2>
+      <div class="banner">You can change the settings only in a browser on the machine that runs the app.</div>
       <dl class="kv">
         <dt>Say alerts aloud</dt><dd>{{ store.data.settings.speak ? 'On' : 'Off' }}</dd>
         <dt>Telegram</dt><dd>{{ store.data.settings.telegram ? 'Connected' : 'Not set up' }}</dd>
@@ -421,19 +504,120 @@ const Settings = {
         <dt>Model that delivers notes</dt><dd class="mono">{{ store.data.settings.messenger_model }}</dd>
         <dt>Token for other machines</dt><dd>{{ store.data.settings.token_set ? 'Set' : 'Not set' }}</dd>
       </dl>
-      <div class="hint">To change these, edit the .env file in the app's data folder and restart the app. The README lists each setting.</div>
-      <div><a class="btn" href="/">Voice, personality and robot settings</a></div>
     </section>
   </div>`,
 };
 
+const MODE_NAMES = { single: 'One agent', swarm: 'Swarm', plan: 'Plan only' };
+
+const Persona = {
+  setup() {
+    const config = ref(null);
+    const persona = reactive({ prompt: '', tools: [], busy: false, message: '', ok: true, changed: false });
+    const prompts = reactive({ mode: 'swarm', text: '', busy: false, message: '', ok: true });
+    const restarting = ref('');
+
+    function fill(next) {
+      config.value = next;
+      persona.prompt = next.persona.prompt;
+      persona.tools = next.persona.tools.filter((t) => t.on).map((t) => t.name);
+      prompts.text = next.prompts[prompts.mode].text;
+    }
+    onMounted(async () => {
+      try { fill(await api('config')); } catch (error) { config.value = null; }
+    });
+    const editable = computed(() => !!(config.value && config.value.editable));
+    function pick(mode) {
+      prompts.mode = mode;
+      prompts.text = config.value.prompts[mode].text;
+      prompts.message = '';
+    }
+    async function send(target, path, body, done) {
+      target.busy = true;
+      target.message = '';
+      try {
+        const result = await api(path, body);
+        target.ok = result.ok;
+        target.message = result.ok ? done : result.message;
+        if (result.ok) fill(result.config);
+      } catch (error) {
+        target.ok = false;
+        target.message = error.message;
+      }
+      target.busy = false;
+      return target.ok;
+    }
+    async function savePersona() {
+      if (await send(persona, 'config/persona', { prompt: persona.prompt, tools: persona.tools }, 'Saved. Restart the app to use it.')) persona.changed = true;
+    }
+    async function restorePersona() {
+      if (await send(persona, 'config/persona', { restore: true }, 'The default persona is back. Restart the app to use it.')) persona.changed = true;
+    }
+    const savePrompt = () => send(prompts, 'config/prompt', { mode: prompts.mode, text: prompts.text }, 'Saved. The next task uses it.');
+    const restorePrompt = () => send(prompts, 'config/prompt', { mode: prompts.mode, restore: true }, 'The default prompt is back.');
+    async function restart() {
+      try {
+        const result = await api('restart', {});
+        restarting.value = result.message;
+        persona.changed = false;
+      } catch (error) { restarting.value = error.message; }
+    }
+    return { config, persona, prompts, editable, pick, savePersona, restorePersona, savePrompt, restorePrompt, restart, restarting, MODE_NAMES };
+  },
+  template: `
+  <div class="head"><h1>Persona and prompts</h1></div>
+  <div class="panel" v-if="!config"><div class="empty">Loading.</div></div>
+  <template v-else>
+    <div class="banner" v-if="!editable">You can change the persona and the prompts only in a browser on the machine that runs the app.</div>
+    <div class="row">
+      <form class="panel col-2" @submit.prevent="savePersona">
+        <div class="panel-head"><h2>Persona</h2><span class="chip">{{ config.persona.is_default ? 'Default' : 'Changed by you' }}</span></div>
+        <label for="persona">System prompt for Reachy's voice</label>
+        <textarea id="persona" class="mono" rows="22" v-model="persona.prompt" :disabled="!editable" spellcheck="false"></textarea>
+        <div class="hint">This text tells the voice model how to speak and when to use each tool. The voice session reads it when the app starts.</div>
+        <div class="code-row" style="align-items:center">
+          <button class="btn primary" type="submit" :disabled="!editable || persona.busy">Save persona</button>
+          <button class="btn" type="button" :disabled="!editable || persona.busy || config.persona.is_default" @click="restorePersona">Restore the default</button>
+          <button class="btn warm" type="button" v-if="persona.changed" @click="restart">Restart the app</button>
+        </div>
+        <div class="result" :class="{ bad: !persona.ok }" role="status" v-if="persona.message">{{ persona.message }}</div>
+        <div class="result" role="status" v-if="restarting">{{ restarting }}</div>
+      </form>
+      <section class="panel col-1">
+        <h2>Voice tools</h2>
+        <div class="hint">What Reachy can do in a conversation. Save the persona to keep a change.</div>
+        <label class="choice tool" v-for="t in config.persona.tools" :key="t.name">
+          <input type="checkbox" :value="t.name" v-model="persona.tools" :disabled="!editable">
+          <span><span class="mono">{{ t.name }}</span><small :style="t.name === 'go_to_sleep' ? 'color:var(--orange)' : ''">{{ t.what }}</small></span>
+        </label>
+      </section>
+    </div>
+
+    <form class="panel" @submit.prevent="savePrompt">
+      <div class="panel-head"><h2>Task prompts</h2><span class="chip">{{ config.prompts[prompts.mode].is_default ? 'Default' : 'Changed by you' }}</span></div>
+      <div class="hint">The text that Claude Code gets when Reachy starts a task. Reachy puts the spoken task where {task} is.</div>
+      <div class="code-row" role="tablist" aria-label="Mode">
+        <button v-for="(label, mode) in MODE_NAMES" :key="mode" type="button" role="tab" class="btn" :class="{ tab: prompts.mode === mode }" :aria-selected="prompts.mode === mode" @click="pick(mode)">{{ label }}</button>
+      </div>
+      <label for="prompt">Prompt for the mode "{{ MODE_NAMES[prompts.mode] }}"</label>
+      <textarea id="prompt" class="mono" rows="14" v-model="prompts.text" :disabled="!editable" spellcheck="false"></textarea>
+      <div class="code-row" style="align-items:center">
+        <button class="btn primary" type="submit" :disabled="!editable || prompts.busy">Save prompt</button>
+        <button class="btn" type="button" :disabled="!editable || prompts.busy || config.prompts[prompts.mode].is_default" @click="restorePrompt">Restore the default</button>
+        <span class="result" :class="{ bad: !prompts.ok }" role="status" v-if="prompts.message">{{ prompts.message }}</span>
+      </div>
+    </form>
+  </template>`,
+};
+
 const App = {
-  components: { Overview, SessionDetail, Settings },
+  components: { Overview, SessionDetail, Settings, Persona },
   setup() {
     const page = computed(() => {
       const route = store.route;
       if (route.startsWith('#/session/')) return { name: 'session', id: decodeURIComponent(route.slice(10)) };
       if (route.startsWith('#/settings')) return { name: 'settings' };
+      if (route.startsWith('#/persona')) return { name: 'persona' };
       return { name: 'overview' };
     });
     let timer = 0;
@@ -455,6 +639,7 @@ const App = {
       <div class="nav-links">
         <a href="#/" :aria-current="page.name === 'overview' || page.name === 'session' ? 'page' : null">Overview</a>
         <a href="#/settings" :aria-current="page.name === 'settings' ? 'page' : null">Settings and machines</a>
+        <a href="#/persona" :aria-current="page.name === 'persona' ? 'page' : null">Persona and prompts</a>
         <a href="/">Reachy voice page</a>
       </div>
       <div class="nav-card" v-if="store.data">
@@ -467,6 +652,7 @@ const App = {
       <div class="banner" role="alert" v-if="store.error">{{ store.error }} <a href="#/settings" v-if="page.name !== 'settings'" style="text-decoration:underline">Open Settings</a></div>
       <overview v-if="page.name === 'overview'"></overview>
       <session-detail v-else-if="page.name === 'session'" :id="page.id" :key="page.id"></session-detail>
+      <persona v-else-if="page.name === 'persona'"></persona>
       <settings v-else></settings>
     </main>
   </div>`,

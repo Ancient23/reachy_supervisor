@@ -34,6 +34,7 @@ class TaskRequest:
     mode: str = "single"
     permission_mode: str = DEFAULT_PERMISSION_MODE
     model: Optional[str] = None
+    prompts_override: Optional[Path] = None  # folder with the user's own task prompts
 
 
 def resolve_project(projects_root: Path, project: str) -> Path:
@@ -60,14 +61,26 @@ def list_projects(projects_root: Path, limit: int = 40) -> list[str]:
     return names[:limit]
 
 
-def build_prompt(mode: str, task: str, prompts_dir: Path = PROMPTS_DIR) -> str:
-    """Fill the prompt template of *mode* with the task text."""
+def build_prompt(
+    mode: str, task: str, prompts_dir: Path = PROMPTS_DIR, override_dir: Optional[Path] = None
+) -> str:
+    """Fill the prompt template of *mode* with the task text.
+
+    A template in *override_dir* (the user's own, edited in the dashboard)
+    replaces the packaged one when it holds the {task} mark.
+    """
     if mode not in MODES:
         raise TaskError(f"Mode must be one of {', '.join(MODES)}.")
     text = (task or "").strip()
     if not text:
         raise TaskError("The task is empty.")
     template = (prompts_dir / f"{mode}.md").read_text(encoding="utf-8")
+    if override_dir is not None:
+        custom = override_dir / f"{mode}.md"
+        if custom.is_file():
+            candidate = custom.read_text(encoding="utf-8")
+            if "{task}" in candidate:
+                template = candidate
     return template.replace("{task}", text).strip()
 
 
@@ -91,7 +104,7 @@ def build_argv(request: TaskRequest, *, claude_bin: str = "claude", prompts_dir:
     ]
     if request.model:
         argv += ["--model", request.model]
-    argv.append(build_prompt(request.mode, request.task, prompts_dir))
+    argv.append(build_prompt(request.mode, request.task, prompts_dir, request.prompts_override))
     return argv
 
 
